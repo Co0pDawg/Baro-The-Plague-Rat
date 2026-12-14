@@ -1,4 +1,4 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <contentpackage name="The Plague Rat - H&amp;H Updated" modversion="1.0.0" corepackage="False" gameversion="1.15.38.1" altnames="PlagueRat">
-  <Submarine file="%ModDir%/The Plague Rat 2.9.4.sub" />
+  <Submarine file="%ModDir%/The Plague Rat - H&amp;H Updated.sub" />
 </contentpackage>

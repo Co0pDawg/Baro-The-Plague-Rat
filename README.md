@@ -13,9 +13,19 @@ published on the Workshop.
 Copy `The Plague Rat - H&H Updated/` into `Barotrauma/LocalMods/` and enable it. Don't enable it together with the
 original Workshop item.
 
+## Changes
+
+See [CHANGELOG.md](CHANGELOG.md) for the full list of scripted wiring and configuration fixes applied to the original submarine:
+
+- **Shore power handoff:** Replaces the instant docking reactor cut-off with a charge-gated ramp handoff so the reactor tapers off as the shore battery ramps up and takes back full load at an unpowered outpost.
+- **Backup battery auto-enable:** Backup batteries switch on automatically when reactor output is zero or the reactor is broken, and are held off while shore power is supplying (outside stealth). The bridge BAT button is removed, since that logic would override it in every state; the LED that sat on it and the BAT ON/OFF display stay as the indicator.
+- **Gun power and relay limits:** Sets the three weapon supercapacitors to 1000 kW recharge speed and raises the supercapacitor relay (`3000` kW) and machines relay (`2600` kW) limits.
+- **Tidy-ups:** Configures the nine door motion detectors to ignore dead bodies, removes an extraneous periscope link from the mid-deck vent, and removes an unwired signal check component.
+- **Ballast pipe valves and weak points:** Adds a pipe valve inside each ballast tank and a linked water pipe weak point above it (command room right, engineering left), linked both ways to each ballast pump while leaving the bilge pump untouched.
+
 ## Tools
 
-`tools/` holds the Python scripts that read and check the submarine file (a `.sub` is gzip-compressed XML). They need
+`tools/` holds the Python scripts that build, check, diff, and simulate the submarine file (a `.sub` is gzip-compressed XML). They need
 Python 3.12 and a local Barotrauma install; set `BAROTRAUMA_DIR` if yours isn't in the default place.
 
 ## Licence
