@@ -14,6 +14,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from tools import build
 from tools import check
+from tools import circuitbox
 from tools import subfile
 from tools.fixes import ALL_FIXES
 from tools.xmltext import XmlEditError, find_one, iter_item_blocks
@@ -119,22 +120,32 @@ class TestPipeline(unittest.TestCase):
         self.assertTrue(any("does not link back" in f for f in failures_missing_back), failures_missing_back)
 
     def test_fix_b_pin_counts(self) -> None:
-        """Built sub satisfies exact Fix B pin counts: NOT 896,167=5, A=3, relay=4."""
+        """Built sub satisfies exact Fix B flattened fan-out/in counts: NOT 896,167=5, A=3, relay=4."""
         blocks = iter_item_blocks(self.built_xml)
+        flat = circuitbox.flatten_xml(self.built_xml)
 
-        def pin_count(identifier: str, xy: tuple[int, int], pin_name: str) -> int:
-            blk = find_one(blocks, identifier=identifier, xy=xy)
-            cp = blk.elem.find("ConnectionPanel")
-            self.assertIsNotNone(cp)
-            assert cp is not None
-            for pin in cp:
-                if pin.get("name") == pin_name:
-                    return len(pin.findall("link"))
-            self.fail(f"Pin {pin_name} not found on {identifier}@{xy}")
+        not_stealth = find_one(blocks, identifier="notcomponent", xy=(896, 167))
+        shore_and = find_one(blocks, identifier="andcomponent", xy=(288, 487))
+        backup_relay = find_one(blocks, identifier="relaycomponent", xy=(-335, 56))
 
-        self.assertEqual(pin_count("notcomponent", (896, 167), "signal_out"), 5)
-        self.assertEqual(pin_count("andcomponent", (288, 487), "signal_out"), 3)
-        self.assertEqual(pin_count("relaycomponent", (-335, 56), "set_state"), 4)
+        ns_targets = [
+            (dst_id, dst_pin)
+            for src_id, src_pin, dst_id, dst_pin in flat.signal_edges
+            if src_id == not_stealth.item_id and src_pin == "signal_out"
+        ]
+        a_targets = [
+            (dst_id, dst_pin)
+            for src_id, src_pin, dst_id, dst_pin in flat.signal_edges
+            if src_id == shore_and.item_id and src_pin == "signal_out"
+        ]
+        relay_sources = [
+            (src_id, src_pin)
+            for src_id, src_pin, dst_id, dst_pin in flat.signal_edges
+            if dst_id == backup_relay.item_id and dst_pin == "set_state"
+        ]
+        self.assertEqual(len(ns_targets), 5)
+        self.assertEqual(len(a_targets), 3)
+        self.assertEqual(len(relay_sources), 4)
 
     def test_fix_e_ballast_valves_and_bilge_untouched(self) -> None:
         """Built sub links both ballast pumps two-way to valves and leaves bilge pump untouched."""

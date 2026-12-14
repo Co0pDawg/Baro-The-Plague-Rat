@@ -1,16 +1,19 @@
-"""Mutation tests: intentionally break each fix (A-E) and prove tests catch it."""
+"""Mutation tests: intentionally break each fix (A-E and circuit boxes) and prove tests catch it."""
 
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import sys
 import unittest
+import xml.etree.ElementTree as ET
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from tests.test_changegraph import EXPECTED_CHANGEGRAPH
+from tests.test_circuit_boxes import BUILT_SUB_REL, PRE_BOX_REV
 from tests.test_sim import (
     check_scenario_a,
     check_scenario_b,
@@ -23,22 +26,36 @@ from tests.test_sim import (
 from tools import build
 from tools import changegraph
 from tools import check
+from tools import circuitbox
 from tools import sim
 from tools import subfile
 from tools.xmltext import (
+    ItemBlock,
     add_pin_link,
     apply_replacements,
     clone_item_block,
     detect_newline,
     find_one,
-    find_wire_between,
     iter_item_blocks,
-    remove_block_span,
-    remove_pin_link,
     set_attr_in_tag,
 )
 
 BUILT_SUB = REPO_ROOT / "The Plague Rat - H&H Updated" / "The Plague Rat - H&H Updated.sub"
+
+
+def _find_box_and_cb_id(
+    xml_text: str,
+    blocks: list[ItemBlock],
+    item_id: int,
+) -> tuple[ItemBlock, str]:
+    """Locate the circuit box block containing `item_id` and its local `<Component id>`."""
+    root = ET.fromstring(xml_text.lstrip("\ufeff"))
+    by_id = {b.item_id: b for b in blocks}
+    for box in circuitbox.parse_circuit_boxes(root):
+        for comp in box.components:
+            if comp.item_id == item_id:
+                return (by_id[box.box_id], comp.cb_id)
+    raise AssertionError(f"Item #{item_id} not found in any circuit box")
 
 
 class TestMutations(unittest.TestCase):
@@ -46,10 +63,14 @@ class TestMutations(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        """Load baseline, built XML, and prefabs once."""
+        """Load baseline, pre-box (`92ac199`), built XML, and prefabs once."""
         cls.base_xml = subfile.read_sub_bytes(
             subfile.git_show_bytes(build.BASE_REV, build.BASE_SUB_REL, REPO_ROOT)
         )
+        cls.pre_box_xml = subfile.read_sub_bytes(
+            subfile.git_show_bytes(PRE_BOX_REV, BUILT_SUB_REL, REPO_ROOT)
+        )
+        cls.pre_box_flat = circuitbox.flatten_xml(cls.pre_box_xml)
         cls.built_xml = subfile.read_sub(BUILT_SUB)
         cls.base_net = sim.extract_netlist(cls.base_xml)
         cls.prefabs = check.load_prefabs()
@@ -58,12 +79,26 @@ class TestMutations(unittest.TestCase):
         """Swapping `Sb` signal_in1 and signal_in2 breaks undocked turbine command (scenario a)."""
         blocks = iter_item_blocks(self.built_xml)
         sb = find_one(blocks, identifier="subtractcomponent", xy=(304, 471), label="Sb")
-        mutated_sb = (
-            sb.text.replace('name="signal_in1"', 'name="__TMP__"', 1)
-            .replace('name="signal_in2"', 'name="signal_in1"', 1)
-            .replace('name="__TMP__"', 'name="signal_in2"', 1)
+        box_blk, cb_id = _find_box_and_cb_id(self.built_xml, blocks, sb.item_id)
+        mutated_box = (
+            box_blk.text.replace(
+                f'<To name="signal_in1" target="{cb_id}" />',
+                f'<To name="__TMP__" target="{cb_id}" />',
+                1,
+            )
+            .replace(
+                f'<To name="signal_in2" target="{cb_id}" />',
+                f'<To name="signal_in1" target="{cb_id}" />',
+                1,
+            )
+            .replace(
+                f'<To name="__TMP__" target="{cb_id}" />',
+                f'<To name="signal_in2" target="{cb_id}" />',
+                1,
+            )
         )
-        mutated_xml = apply_replacements(self.built_xml, [(sb.start, sb.end, mutated_sb)])
+        self.assertNotEqual(mutated_box, box_blk.text)
+        mutated_xml = apply_replacements(self.built_xml, [(box_blk.start, box_blk.end, mutated_box)])
         mutated_net = sim.extract_netlist(mutated_xml)
         with self.assertRaises(AssertionError):
             check_scenario_a(mutated_net, self.base_net, seed=0)
@@ -100,19 +135,23 @@ class TestMutations(unittest.TestCase):
             check_scenario_b(mutated_net, seed=0)
 
     def test_mutant_b_wire_b2_without_not(self) -> None:
-        """Removing NOT `N` inhibition (wiring `B2.signal_in2` to `E` or constant '1') breaks scenario (f)."""
+        """Removing NOT `N` inhibition breaks scenario (f)."""
         blocks = iter_item_blocks(self.built_xml)
         not_n = find_one(blocks, identifier="notcomponent", xy=(-48, -184), label="N")
-        # Break N by turning ContinuousOutput on and removing its signal_in from A so N always sends "1".
-        shore_and = find_one(blocks, identifier="andcomponent", xy=(288, 487), label="A")
-        w_a_n = find_wire_between(blocks, shore_and, "signal_out", not_n, "signal_in", label="A->N")
-        mutated_and = remove_pin_link(shore_and.text, "signal_out", w_a_n.item_id)
-        mutated_n = remove_pin_link(not_n.text, "signal_in", w_a_n.item_id)
-        mutated_n = set_attr_in_tag(mutated_n, "NotComponent", "ContinuousOutput", "True")
+        box_blk, cb_id = _find_box_and_cb_id(self.built_xml, blocks, not_n.item_id)
+        wire_re = re.compile(
+            rf'[ \t]*<Wire\b[^>]*>\r?\n'
+            rf'[ \t]*<From[^>]*/>\r?\n'
+            rf'[ \t]*<To name="signal_in" target="{re.escape(cb_id)}" />\r?\n'
+            rf'[ \t]*</Wire>\r?\n',
+        )
+        mutated_box, count = wire_re.subn("", box_blk.text, count=1)
+        self.assertEqual(count, 1)
+        mutated_n = set_attr_in_tag(not_n.text, "NotComponent", "ContinuousOutput", "True")
         mutated_xml = apply_replacements(
             self.built_xml,
             [
-                (shore_and.start, shore_and.end, mutated_and),
+                (box_blk.start, box_blk.end, mutated_box),
                 (not_n.start, not_n.end, mutated_n),
             ],
         )
@@ -124,31 +163,25 @@ class TestMutations(unittest.TestCase):
         """Disconnecting `B2` from battery relay breaks dead-reactor auto-enable (scenario f)."""
         blocks = iter_item_blocks(self.built_xml)
         b2 = find_one(blocks, identifier="andcomponent", xy=(-32, -184), label="B2")
-        relay = find_one(blocks, identifier="relaycomponent", xy=(-335, 56), label="battery relay")
-        w_b2 = find_wire_between(blocks, b2, "signal_out", relay, "set_state", label="B2->relay")
-        mutated_b2 = remove_pin_link(b2.text, "signal_out", w_b2.item_id)
-        mutated_relay = remove_pin_link(relay.text, "set_state", w_b2.item_id)
-        mutated_xml = apply_replacements(
-            self.built_xml,
-            [
-                (b2.start, b2.end, mutated_b2),
-                (relay.start, relay.end, mutated_relay),
-            ],
+        box_blk, cb_id = _find_box_and_cb_id(self.built_xml, blocks, b2.item_id)
+        wire_re = re.compile(
+            rf'[ \t]*<Wire\b[^>]*>\r?\n'
+            rf'[ \t]*<From name="signal_out" target="{re.escape(cb_id)}" />\r?\n'
+            rf'[ \t]*<To[^>]*/>\r?\n'
+            rf'[ \t]*</Wire>\r?\n',
         )
+        mutated_box, count = wire_re.subn("", box_blk.text, count=1)
+        self.assertEqual(count, 1)
+        mutated_xml = apply_replacements(self.built_xml, [(box_blk.start, box_blk.end, mutated_box)])
         mutated_net = sim.extract_netlist(mutated_xml)
         with self.assertRaises(AssertionError):
             check_scenario_f(mutated_net, seed=0)
 
     def test_mutant_b_revert_e_to_signalcheck(self) -> None:
         """Reverting `E` from continuous NOT back to signalcheck breaks broken-reactor backup (scenario g)."""
-        nl = detect_newline(self.built_xml)
         blocks = iter_item_blocks(self.built_xml)
         not_e = find_one(blocks, identifier="notcomponent", xy=(-64, -184), label="E")
         tpl_sc = find_one(blocks, identifier="signalcheckcomponent", xy=(-48, -168), label="sigcheck template")
-        reactor = find_one(blocks, identifier="reactor1", label="reactor")
-        b2 = find_one(blocks, identifier="andcomponent", xy=(-32, -184), label="B2")
-        w_in = find_wire_between(blocks, reactor, "power_value_out", not_e, "signal_in", label="rx->E")
-        w_out = find_wire_between(blocks, not_e, "signal_out", b2, "signal_in1", label="E->B2")
         reverted_e = clone_item_block(
             tpl_sc.text,
             new_id=not_e.item_id,
@@ -162,56 +195,47 @@ class TestMutations(unittest.TestCase):
                 }
             },
         )
-        reverted_e = add_pin_link(reverted_e, "signal_in", w_in.item_id, nl)
-        reverted_e = add_pin_link(reverted_e, "signal_out", w_out.item_id, nl)
         mutated_xml = apply_replacements(self.built_xml, [(not_e.start, not_e.end, reverted_e)])
         mutated_net = sim.extract_netlist(mutated_xml)
         with self.assertRaises(AssertionError):
             check_scenario_g(mutated_net, seed=0)
 
     def test_mutant_b_remove_off_and(self) -> None:
-        """Removing AND `OFF` breaks docked round-start hold-off (scenario i)."""
+        """Disconnecting AND `OFF` breaks docked round-start hold-off (scenario i)."""
         blocks = iter_item_blocks(self.built_xml)
         off_and = find_one(blocks, identifier="andcomponent", xy=(-16, -184), label="OFF")
-        shore_and = find_one(blocks, identifier="andcomponent", xy=(288, 487), label="A")
-        not_stealth = find_one(blocks, identifier="notcomponent", xy=(896, 167), label="not-stealth NOT")
-        relay = find_one(blocks, identifier="relaycomponent", xy=(-335, 56), label="battery relay")
-        w_a_off = find_wire_between(blocks, shore_and, "signal_out", off_and, "signal_in1", label="A->OFF")
-        w_ns_off = find_wire_between(blocks, not_stealth, "signal_out", off_and, "signal_in2", label="NS->OFF")
-        w_off_relay = find_wire_between(blocks, off_and, "signal_out", relay, "set_state", label="OFF->relay")
-        mutated_xml = apply_replacements(
-            self.built_xml,
-            [
-                (shore_and.start, shore_and.end, remove_pin_link(shore_and.text, "signal_out", w_a_off.item_id)),
-                (not_stealth.start, not_stealth.end, remove_pin_link(not_stealth.text, "signal_out", w_ns_off.item_id)),
-                (relay.start, relay.end, remove_pin_link(relay.text, "set_state", w_off_relay.item_id)),
-                remove_block_span(self.built_xml, off_and),
-                remove_block_span(self.built_xml, w_a_off),
-                remove_block_span(self.built_xml, w_ns_off),
-                remove_block_span(self.built_xml, w_off_relay),
-            ],
+        box_blk, cb_id = _find_box_and_cb_id(self.built_xml, blocks, off_and.item_id)
+        wire_re = re.compile(
+            rf'[ \t]*<Wire\b[^>]*>\r?\n'
+            rf'[ \t]*<From name="signal_out" target="{re.escape(cb_id)}" />\r?\n'
+            rf'[ \t]*<To[^>]*/>\r?\n'
+            rf'[ \t]*</Wire>\r?\n',
         )
+        mutated_box, count = wire_re.subn("", box_blk.text, count=1)
+        self.assertEqual(count, 1)
+        mutated_xml = apply_replacements(self.built_xml, [(box_blk.start, box_blk.end, mutated_box)])
         mutated_net = sim.extract_netlist(mutated_xml)
         with self.assertRaises(AssertionError):
             check_scenario_i(mutated_net, seed=None)
 
     def test_mutant_b_off_without_not_stealth(self) -> None:
         """Feeding `OFF.signal_in2` from `A` instead of not-stealth causes docked stealth flapping."""
-        nl = detect_newline(self.built_xml)
         blocks = iter_item_blocks(self.built_xml)
         off_and = find_one(blocks, identifier="andcomponent", xy=(-16, -184), label="OFF")
-        shore_and = find_one(blocks, identifier="andcomponent", xy=(288, 487), label="A")
         not_stealth = find_one(blocks, identifier="notcomponent", xy=(896, 167), label="not-stealth NOT")
-        w_ns_off = find_wire_between(blocks, not_stealth, "signal_out", off_and, "signal_in2", label="NS->OFF")
-        mutated_ns = remove_pin_link(not_stealth.text, "signal_out", w_ns_off.item_id)
-        mutated_a = add_pin_link(shore_and.text, "signal_out", w_ns_off.item_id, nl)
-        mutated_xml = apply_replacements(
-            self.built_xml,
-            [
-                (not_stealth.start, not_stealth.end, mutated_ns),
-                (shore_and.start, shore_and.end, mutated_a),
-            ],
+        box_blk, off_cb_id = _find_box_and_cb_id(self.built_xml, blocks, off_and.item_id)
+        _, ns_cb_id = _find_box_and_cb_id(self.built_xml, blocks, not_stealth.item_id)
+        wire_re = re.compile(
+            rf'(<Wire\b[^>]*>\r?\n[ \t]*)<From name="signal_out" target="{re.escape(ns_cb_id)}" />'
+            rf'(\r?\n[ \t]*<To name="signal_in2" target="{re.escape(off_cb_id)}" />)',
         )
+        mutated_box, count = wire_re.subn(
+            r'\1<From name="signal_in2" target="" />\2',
+            box_blk.text,
+            count=1,
+        )
+        self.assertEqual(count, 1)
+        mutated_xml = apply_replacements(self.built_xml, [(box_blk.start, box_blk.end, mutated_box)])
         mutated_net = sim.extract_netlist(mutated_xml)
         with self.assertRaises(AssertionError):
             check_scenario_stealth_docked(mutated_net, seed=None)
@@ -256,6 +280,116 @@ class TestMutations(unittest.TestCase):
         self.assertTrue(
             any("does not link back" in reason for reason in failures),
             f"Expected weak-point back-link failure, got {failures}",
+        )
+
+    # --- Circuit-box mutation tests ---
+
+    def test_mutant_box_drop_inside_wire(self) -> None:
+        """Dropping one inside `<Wire>` fails the flattened invariant and scenario (a)."""
+        blocks = iter_item_blocks(self.built_xml)
+        reactor_box = find_one(blocks, identifier="circuitbox", xy=(16, -152), label="Box A")
+        # Drop the inside wire feeding Reactor load (signal_in0) into subtract component.
+        wire_re = re.compile(
+            r'[ \t]*<Wire\b[^>]*>\r?\n'
+            r'[ \t]*<From name="signal_in0" target="" />\r?\n'
+            r'[ \t]*<To[^>]*/>\r?\n'
+            r'[ \t]*</Wire>\r?\n',
+        )
+        mutated_box, count = wire_re.subn("", reactor_box.text, count=1)
+        self.assertEqual(count, 1)
+        mutated_xml = apply_replacements(
+            self.built_xml, [(reactor_box.start, reactor_box.end, mutated_box)]
+        )
+        mutated_flat = circuitbox.flatten_xml(mutated_xml)
+        self.assertNotEqual(mutated_flat.directed_edges, self.pre_box_flat.directed_edges)
+        mutated_net = sim.extract_netlist(mutated_xml)
+        with self.assertRaises(AssertionError):
+            check_scenario_a(mutated_net, self.base_net, seed=0)
+
+    def test_mutant_box_swap_two_input_pins(self) -> None:
+        """Swapping `signal_in0` and `signal_in1` on Box A fails the invariant and scenario (a)."""
+        blocks = iter_item_blocks(self.built_xml)
+        reactor_box = find_one(blocks, identifier="circuitbox", xy=(16, -152), label="Box A")
+        mutated_box = (
+            reactor_box.text.replace('<From name="signal_in0" target="" />', '<From name="__TMP__" target="" />', 1)
+            .replace('<From name="signal_in1" target="" />', '<From name="signal_in0" target="" />', 1)
+            .replace('<From name="__TMP__" target="" />', '<From name="signal_in1" target="" />', 1)
+        )
+        self.assertNotEqual(mutated_box, reactor_box.text)
+        mutated_xml = apply_replacements(
+            self.built_xml, [(reactor_box.start, reactor_box.end, mutated_box)]
+        )
+        mutated_flat = circuitbox.flatten_xml(mutated_xml)
+        self.assertNotEqual(mutated_flat.directed_edges, self.pre_box_flat.directed_edges)
+        mutated_net = sim.extract_netlist(mutated_xml)
+        with self.assertRaises(AssertionError):
+            check_scenario_a(mutated_net, self.base_net, seed=0)
+
+    def test_mutant_box_wire_before_component(self) -> None:
+        """Placing a `<Wire>` before a `<Component>` inside `<CircuitBox>` fails `check.py`."""
+        blocks = iter_item_blocks(self.built_xml)
+        dock_box = find_one(blocks, identifier="circuitbox", xy=(208, 424), label="Box F")
+        comp_m = re.search(r'[ \t]*<Component id="0"[^>]*/>\r?\n', dock_box.text)
+        wire_m = re.search(r'[ \t]*<Wire id="0"[^>]*>.*?</Wire>\r?\n', dock_box.text, re.S)
+        self.assertIsNotNone(comp_m)
+        self.assertIsNotNone(wire_m)
+        assert comp_m is not None and wire_m is not None
+        # Move <Wire id="0"> right before <Component id="0">.
+        without_wire = dock_box.text[: wire_m.start()] + dock_box.text[wire_m.end() :]
+        mutated_box = (
+            without_wire[: comp_m.start()] + wire_m.group(0) + without_wire[comp_m.start() :]
+        )
+        mutated_xml = apply_replacements(
+            self.built_xml, [(dock_box.start, dock_box.end, mutated_box)]
+        )
+        failures, _ = check.check_xml(mutated_xml, prefabs=self.prefabs)
+        self.assertTrue(
+            any("<Wire> appears before <Component>" in f for f in failures),
+            f"Expected load-order failure, got {failures}",
+        )
+
+    def test_mutant_box_backing_id_empty_slot(self) -> None:
+        """Pointing a `<Component>` `backingitemid` at an empty container slot fails `check.py`."""
+        blocks = iter_item_blocks(self.built_xml)
+        dock_box = find_one(blocks, identifier="circuitbox", xy=(208, 424), label="Box F")
+        mutated_box = dock_box.text.replace('backingitemid="0,0"', 'backingitemid="63,0"', 1)
+        self.assertNotEqual(mutated_box, dock_box.text)
+        mutated_xml = apply_replacements(
+            self.built_xml, [(dock_box.start, dock_box.end, mutated_box)]
+        )
+        failures, _ = check.check_xml(mutated_xml, prefabs=self.prefabs)
+        self.assertTrue(
+            any("does not resolve to a contained item" in f for f in failures),
+            f"Expected empty-slot backingitemid failure, got {failures}",
+        )
+
+    def test_mutant_box_leave_old_loose_link(self) -> None:
+        """Leaving a moved part's old loose `<link>` in place fails `check.py`."""
+        nl = detect_newline(self.built_xml)
+        blocks = iter_item_blocks(self.built_xml)
+        # Pick a loose wire on Box F (e.g. wire linked on signal_in0) and re-add it to contained and#546.
+        dock_box = find_one(blocks, identifier="circuitbox", xy=(208, 424), label="Box F")
+        cp = dock_box.elem.find("ConnectionPanel")
+        assert cp is not None
+        loose_wid: int | None = None
+        for pin in cp:
+            if pin.get("name") == "signal_in0":
+                lnk = pin.find("link")
+                if lnk is not None and lnk.get("w"):
+                    loose_wid = int(lnk.get("w") or "0")
+                    break
+        self.assertIsNotNone(loose_wid)
+        assert loose_wid is not None
+
+        and_546 = find_one(blocks, identifier="andcomponent", xy=(208, 424), label="dock AND")
+        mutated_and = add_pin_link(and_546.text, "signal_in1", loose_wid, nl)
+        mutated_xml = apply_replacements(
+            self.built_xml, [(and_546.start, and_546.end, mutated_and)]
+        )
+        failures, _ = check.check_xml(mutated_xml, prefabs=self.prefabs)
+        self.assertTrue(
+            any("has loose <link" in f for f in failures),
+            f"Expected loose <link> failure on contained part, got {failures}",
         )
 
 

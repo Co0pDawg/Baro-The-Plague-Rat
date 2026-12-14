@@ -13,6 +13,8 @@ import math
 import random
 import xml.etree.ElementTree as ET
 
+from tools import circuitbox
+
 FPS = 60
 DT = 1.0 / FPS
 MAX_SIGNAL_DEPTH = 32
@@ -126,8 +128,6 @@ def extract_netlist(xml_text: str) -> Netlist:
     by_id: dict[int, ET.Element] = {}
     key_of: dict[int, str] = {}
     item_order: list[int] = []
-    wire_ends: dict[str, list[tuple[int, str]]] = {}
-    power_wire_ends: dict[str, list[tuple[int, str]]] = {}
 
     for elem in root:
         if elem.tag != "Item":
@@ -139,31 +139,24 @@ def extract_netlist(xml_text: str) -> Netlist:
         by_id[iid] = elem
         key_of[iid] = _item_key(elem)
         item_order.append(iid)
-        cp = elem.find("ConnectionPanel")
-        if cp is None:
-            continue
-        for pin in cp:
-            if pin.tag not in ("input", "output"):
-                continue
-            pin_name = pin.get("name") or ""
-            is_power = pin_name in ("power", "power_in", "power_out")
-            for link in pin.findall("link"):
-                wid = link.get("w")
-                if wid is not None:
-                    if is_power:
-                        power_wire_ends.setdefault(wid, []).append((iid, pin_name))
-                    else:
-                        wire_ends.setdefault(wid, []).append((iid, pin_name))
+
+    flat = circuitbox.flatten_graph(root)
 
     # Build undirected signal adjacency (excluding junctionbox buses to unrelated lights/alarms).
     adj: dict[int, set[int]] = {}
     edges: list[tuple[int, str, int, str]] = []
-    for ends in wire_ends.values():
-        if len(ends) != 2:
+    seen_undirected: set[tuple[tuple[int, str], tuple[int, str]]] = set()
+    for id_a, pin_a, id_b, pin_b in flat.signal_edges:
+        if id_a not in by_id or id_b not in by_id:
             continue
-        (id_a, pin_a), (id_b, pin_b) = ends
         if by_id[id_a].get("identifier") == "junctionbox" or by_id[id_b].get("identifier") == "junctionbox":
             continue
+        ep_a = (id_a, pin_a)
+        ep_b = (id_b, pin_b)
+        pair = (ep_a, ep_b) if ep_a <= ep_b else (ep_b, ep_a)
+        if pair in seen_undirected:
+            continue
+        seen_undirected.add(pair)
         adj.setdefault(id_a, set()).add(id_b)
         adj.setdefault(id_b, set()).add(id_a)
         edges.append((id_a, pin_a, id_b, pin_b))
@@ -208,10 +201,7 @@ def extract_netlist(xml_text: str) -> Netlist:
         iid for iid, k in key_of.items() if k == "relaycomponent@-335,56"
     }
     backup_batt_ids: set[int] = set()
-    for ends in power_wire_ends.values():
-        if len(ends) != 2:
-            continue
-        (id_a, pin_a), (id_b, pin_b) = ends
+    for (id_a, pin_a), (id_b, pin_b) in flat.power_edges:
         if id_a in backup_relay_ids and pin_a == "power_in" and pin_b == "power_out":
             backup_batt_ids.add(id_b)
         elif id_b in backup_relay_ids and pin_b == "power_in" and pin_a == "power_out":
@@ -1376,8 +1366,12 @@ def run_scenario_round_start_docked(
     source: str | Netlist,
     seed: int | None,
     load_kw: float = 1800.0,
+    backup_saved_on: bool = False,
 ) -> list[FrameSample]:
-    """Scenario (i): round starts docked at a live outpost, reactor power 0, backup relay saved off."""
+    """Scenario (i): round starts docked at a live outpost with reactor power 0.
+
+    The sub file saves the backup relay on; a campaign save may hold it off. Both are run.
+    """
     sim = Simulator(source, seed=seed)
     assert isinstance(sim.reactor, ReactorNode)
     assert isinstance(sim.dock, DockingPortNode)
@@ -1388,7 +1382,7 @@ def run_scenario_round_start_docked(
     sim.dock.docked = True
     sim.hold_switch.state = False
     sim.stealth_relay.is_on = False
-    sim.backup_relay.is_on = False
+    sim.backup_relay.is_on = backup_saved_on
     sim.ramp_memory.value = "100"
     sim.reactor.set_steady_state(0.0)
     return sim.run_seconds(120.5, grid_load=load_kw, outpost_live=True)

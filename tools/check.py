@@ -14,11 +14,15 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tools import circuitbox
 from tools import subfile
 from tools import subnet
 
 MAX_VALID_ID = 65530
 POWER_PINS = frozenset({"power", "power_in", "power_out"})
+CIRCUITBOX_COMP_CAPACITY = 64
+CIRCUITBOX_WIRE_SLOTS = 10
+CIRCUITBOX_WIRE_STACK = 32
 
 
 def load_prefabs(prefabs_path: Path | str | None = None) -> dict[str, dict[str, object]]:
@@ -91,6 +95,306 @@ def _resolve_prefab_pins(
     entry = prefabs.get(key, {})
     pins = entry.get("pins")
     return pins if isinstance(pins, dict) else {}
+
+
+def _resolve_prefab_tags(
+    identifier: str,
+    prefabs: dict[str, dict[str, object]],
+) -> set[str] | None:
+    """Resolve prefab tag set (lowercase, stripped) following `variantof` chains."""
+    key = identifier.lower()
+    if key not in prefabs:
+        return None
+    tags: set[str] = set()
+    seen: set[str] = set()
+    cur = key
+    while cur in prefabs and cur not in seen:
+        seen.add(cur)
+        entry = prefabs[cur]
+        raw_tags = entry.get("tags")
+        if isinstance(raw_tags, str):
+            for tok in raw_tags.split(","):
+                tok = tok.strip().lower()
+                if tok:
+                    tags.add(tok)
+        parent = entry.get("variantof")
+        if not isinstance(parent, str) or not parent:
+            break
+        cur = parent.lower()
+    return tags
+
+
+def _item_panel_pins(elem: ET.Element) -> dict[str, str]:
+    """Return `{pin_name: pin_tag}` for all `<input>`/`<output>` pins on an item."""
+    cp = elem.find("ConnectionPanel")
+    if cp is None:
+        return {}
+    return {
+        (pin.get("name") or ""): pin.tag
+        for pin in cp
+        if pin.tag in ("input", "output") and pin.get("name")
+    }
+
+
+def _check_circuit_boxes(
+    root: ET.Element,
+    by_id: dict[str, ET.Element],
+    wires: dict[str, ET.Element],
+    wire_ends: dict[str, list[tuple[ET.Element, str, str]]],
+    prefab_map: dict[str, dict[str, object]],
+    failures: list[str],
+) -> int:
+    """Validate all `<Item identifier="circuitbox">` elements in `root`."""
+    boxes = circuitbox.parse_circuit_boxes(root)
+    for box in boxes:
+        box_label = f"circuitbox #{box.box_id} ({box.name})"
+        box_elem = by_id.get(str(box.box_id))
+        if box_elem is None:
+            continue
+        cb_elem = box_elem.find("CircuitBox")
+        if cb_elem is None:
+            failures.append(f"{box_label}: missing <CircuitBox> element")
+            continue
+
+        containers = box_elem.findall("ItemContainer")
+        if len(containers) < 2:
+            failures.append(
+                f"{box_label}: expected 2 <ItemContainer> elements, found {len(containers)}"
+            )
+        if len(box.comp_slots) > CIRCUITBOX_COMP_CAPACITY:
+            failures.append(
+                f"{box_label}: component container has {len(box.comp_slots)} slots > {CIRCUITBOX_COMP_CAPACITY}"
+            )
+        for s_idx, stack in enumerate(box.comp_slots):
+            if len(stack) > 1:
+                failures.append(
+                    f"{box_label}: component container slot {s_idx} has stack size {len(stack)} > 1"
+                )
+        if len(box.wire_slots) > CIRCUITBOX_WIRE_SLOTS:
+            failures.append(
+                f"{box_label}: wire container has {len(box.wire_slots)} slots > {CIRCUITBOX_WIRE_SLOTS}"
+            )
+        for s_idx, stack in enumerate(box.wire_slots):
+            if len(stack) > CIRCUITBOX_WIRE_STACK:
+                failures.append(
+                    f"{box_label}: wire container slot {s_idx} has stack size {len(stack)} > {CIRCUITBOX_WIRE_STACK}"
+                )
+            slot_idfs = {
+                (by_id[str(wid)].get("identifier") or "").lower()
+                for wid in stack
+                if str(wid) in by_id
+            }
+            if len(slot_idfs) > 1:
+                failures.append(
+                    f"{box_label}: wire container slot {s_idx} mixes wire prefabs {sorted(slot_idfs)}"
+                )
+
+        # Load order: every <Component> must precede every <Wire> (CircuitBox.cs:170-193).
+        seen_wire = False
+        for tag in box.child_tags:
+            t_low = tag.lower()
+            if t_low == "wire":
+                seen_wire = True
+            elif t_low == "component" and seen_wire:
+                failures.append(
+                    f"{box_label}: <Wire> appears before <Component> inside <CircuitBox>"
+                )
+                break
+
+        # Validate <Component> entries and backingitemid resolution.
+        comp_by_cb_id: dict[str, circuitbox.BoxComponent] = {}
+        seen_comp_slots: set[tuple[int, int]] = set()
+        referenced_comp_ids: set[int] = set()
+        for comp in box.components:
+            if not comp.cb_id:
+                failures.append(f"{box_label}: <Component> missing id attribute")
+            elif comp.cb_id in comp_by_cb_id:
+                failures.append(f"{box_label}: duplicate <Component id={comp.cb_id!r}>")
+            comp_by_cb_id[comp.cb_id] = comp
+
+            if comp.backing_slot is None or comp.backing_index is None:
+                failures.append(
+                    f"{box_label}: <Component id={comp.cb_id!r}> invalid backingitemid={comp.backing_raw!r}"
+                )
+                continue
+            slot_pair = (comp.backing_slot, comp.backing_index)
+            if slot_pair in seen_comp_slots:
+                failures.append(
+                    f"{box_label}: duplicate component backingitemid={comp.backing_raw!r}"
+                )
+            seen_comp_slots.add(slot_pair)
+            if comp.item_id is None or str(comp.item_id) not in by_id:
+                failures.append(
+                    f"{box_label}: <Component id={comp.cb_id!r}> backingitemid={comp.backing_raw!r} "
+                    "does not resolve to a contained item"
+                )
+                continue
+            referenced_comp_ids.add(comp.item_id)
+            comp_elem = by_id[str(comp.item_id)]
+            if prefab_map:
+                tags = _resolve_prefab_tags(comp_elem.get("identifier") or "", prefab_map)
+                if tags is not None and "circuitboxcomponent" not in tags:
+                    failures.append(
+                        f"{box_label}: contained component #{comp.item_id} ({comp_elem.get('identifier')}) "
+                        "lacks circuitboxcomponent prefab tag"
+                    )
+
+        for cid in sorted(box.contained_comp_ids - referenced_comp_ids):
+            failures.append(
+                f"{box_label}: contained component #{cid} has no <Component> entry"
+            )
+
+        # No contained part may retain a loose <link>.
+        for cid in sorted(box.contained_comp_ids):
+            comp_elem = by_id.get(str(cid))
+            if comp_elem is None:
+                continue
+            cp = comp_elem.find("ConnectionPanel")
+            if cp is None:
+                continue
+            for pin in cp:
+                if pin.tag not in ("input", "output"):
+                    continue
+                pin_name = pin.get("name") or ""
+                for lnk in pin.findall("link"):
+                    wid_str = lnk.get("w") or ""
+                    if not wid_str.isdigit() or int(wid_str) not in box.contained_wire_ids:
+                        failures.append(
+                            f"{box_label}: contained part #{cid} ({comp_elem.get('identifier')}).{pin_name} "
+                            f"has loose <link w={wid_str!r}>"
+                        )
+
+        box_pins = _item_panel_pins(box_elem)
+        box_ext_pins: set[str] = set()
+        box_cp = box_elem.find("ConnectionPanel")
+        if box_cp is not None:
+            for pin in box_cp:
+                if pin.tag in ("input", "output") and pin.findall("link"):
+                    pin_name = pin.get("name") or ""
+                    if pin_name:
+                        box_ext_pins.add(pin_name)
+
+        # Validate <Wire> entries.
+        seen_wire_ids: set[str] = set()
+        seen_wire_slots: set[tuple[int, int]] = set()
+        referenced_wire_ids: set[int] = set()
+        box_int_pins: set[str] = set()
+
+        for bw in box.wires:
+            if not bw.wire_id:
+                failures.append(f"{box_label}: <Wire> missing id attribute")
+            elif bw.wire_id in seen_wire_ids:
+                failures.append(f"{box_label}: duplicate <Wire id={bw.wire_id!r}>")
+            seen_wire_ids.add(bw.wire_id)
+
+            from_is_ext = bw.from_target == ""
+            to_is_ext = bw.to_target == ""
+
+            # Validate <From> pin.
+            from_item_id: int | None = None
+            if from_is_ext:
+                box_int_pins.add(bw.from_name)
+                if box_pins.get(bw.from_name) != "input":
+                    failures.append(
+                        f"{box_label}: <Wire id={bw.wire_id!r}> <From name={bw.from_name!r} target=\"\"> "
+                        "does not name an existing box input pin"
+                    )
+            else:
+                from_comp = comp_by_cb_id.get(bw.from_target)
+                if from_comp is None or from_comp.item_id is None:
+                    failures.append(
+                        f"{box_label}: <Wire id={bw.wire_id!r}> <From target={bw.from_target!r}> "
+                        "does not resolve to a component"
+                    )
+                else:
+                    from_item_id = from_comp.item_id
+                    comp_elem = by_id.get(str(from_item_id))
+                    comp_pins = _item_panel_pins(comp_elem) if comp_elem is not None else {}
+                    if comp_pins.get(bw.from_name) != "output":
+                        failures.append(
+                            f"{box_label}: <Wire id={bw.wire_id!r}> <From name={bw.from_name!r} target={bw.from_target!r}> "
+                            f"does not name an existing output pin on #{from_item_id}"
+                        )
+
+            # Validate <To> pin.
+            to_item_id: int | None = None
+            if to_is_ext:
+                box_int_pins.add(bw.to_name)
+                if box_pins.get(bw.to_name) != "output":
+                    failures.append(
+                        f"{box_label}: <Wire id={bw.wire_id!r}> <To name={bw.to_name!r} target=\"\"> "
+                        "does not name an existing box output pin"
+                    )
+            else:
+                to_comp = comp_by_cb_id.get(bw.to_target)
+                if to_comp is None or to_comp.item_id is None:
+                    failures.append(
+                        f"{box_label}: <Wire id={bw.wire_id!r}> <To target={bw.to_target!r}> "
+                        "does not resolve to a component"
+                    )
+                else:
+                    to_item_id = to_comp.item_id
+                    comp_elem = by_id.get(str(to_item_id))
+                    comp_pins = _item_panel_pins(comp_elem) if comp_elem is not None else {}
+                    if comp_pins.get(bw.to_name) != "input":
+                        failures.append(
+                            f"{box_label}: <Wire id={bw.wire_id!r}> <To name={bw.to_name!r} target={bw.to_target!r}> "
+                            f"does not name an existing input pin on #{to_item_id}"
+                        )
+
+            # Validate backingitemid for external vs internal component-to-component wires.
+            if from_is_ext or to_is_ext:
+                if bw.backing_raw != "":
+                    failures.append(
+                        f"{box_label}: <Wire id={bw.wire_id!r}> touches box I/O pin but has backingitemid={bw.backing_raw!r}"
+                    )
+            else:
+                if bw.backing_slot is None or bw.backing_index is None:
+                    failures.append(
+                        f"{box_label}: <Wire id={bw.wire_id!r}> invalid backingitemid={bw.backing_raw!r}"
+                    )
+                    continue
+                slot_pair = (bw.backing_slot, bw.backing_index)
+                if slot_pair in seen_wire_slots:
+                    failures.append(
+                        f"{box_label}: duplicate wire backingitemid={bw.backing_raw!r}"
+                    )
+                seen_wire_slots.add(slot_pair)
+                if bw.item_id is None or str(bw.item_id) not in wires:
+                    failures.append(
+                        f"{box_label}: <Wire id={bw.wire_id!r}> backingitemid={bw.backing_raw!r} "
+                        "does not resolve to a contained wire item"
+                    )
+                    continue
+                referenced_wire_ids.add(bw.item_id)
+                if from_item_id is not None and to_item_id is not None:
+                    actual_ends = {
+                        (int(e.get("ID") or "0"), p_name)
+                        for e, p_name, _ in wire_ends.get(str(bw.item_id), ())
+                    }
+                    expected_ends = {(from_item_id, bw.from_name), (to_item_id, bw.to_name)}
+                    if actual_ends != expected_ends:
+                        failures.append(
+                            f"{box_label}: <Wire id={bw.wire_id!r}> backing wire #{bw.item_id} "
+                            f"links {sorted(actual_ends)} != expected {sorted(expected_ends)}"
+                        )
+
+        for wid in sorted(box.contained_wire_ids - referenced_wire_ids):
+            failures.append(
+                f"{box_label}: contained wire #{wid} has no <Wire> entry"
+            )
+
+        # No box pin without a wire on both sides.
+        for pin_name in sorted(box_ext_pins - box_int_pins):
+            failures.append(
+                f"{box_label}: box pin {pin_name!r} has outside wire(s) but no inside <Wire>"
+            )
+        for pin_name in sorted(box_int_pins - box_ext_pins):
+            failures.append(
+                f"{box_label}: box pin {pin_name!r} has inside <Wire>(s) but no outside wire"
+            )
+
+    return len(boxes)
 
 
 def check_xml(
@@ -310,12 +614,22 @@ def check_xml(
                         f"pump #{item_id} links to valve #{ref}, but valve #{ref} does not link back"
                     )
 
+    box_count = _check_circuit_boxes(
+        root,
+        by_id,
+        wires,
+        wire_ends,
+        prefab_map,
+        failures,
+    )
+
     stats = {
         "entities": len(by_id),
         "items": len(items),
         "wires": len(wires),
         "spare_wires": spare_wires,
         "unknown_prefab_items": sum(unknown_ids.values()),
+        "circuit_boxes": box_count,
     }
     return failures, stats
 

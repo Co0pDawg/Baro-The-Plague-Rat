@@ -220,9 +220,11 @@ def check_scenario_h(built_net: sim.Netlist, seed: int | None) -> None:
     )
 
 
-def check_scenario_i(built_net: sim.Netlist, seed: int | None) -> None:
+def check_scenario_i(built_net: sim.Netlist, seed: int | None, backup_saved_on: bool = False) -> None:
     """Assert scenario (i): round start docked holds backup relay off from 0.5 s for 120 s."""
-    samples = sim.run_scenario_round_start_docked(built_net, seed=seed, load_kw=1800.0)
+    samples = sim.run_scenario_round_start_docked(
+        built_net, seed=seed, load_kw=1800.0, backup_saved_on=backup_saved_on
+    )
     start_idx = int(round(0.5 * sim.FPS))
     assert len(samples) - start_idx >= int(round(120.0 * sim.FPS)), (
         f"seed={seed} fewer than 120 s of frames after 0.5 s"
@@ -327,6 +329,11 @@ class TestSimulator(unittest.TestCase):
         """(i) Round start docked holds backup relay off from 0.5 s for 120 s in file order + 40 seeds."""
         for seed in RUN_ORDERS:
             check_scenario_i(self.built_net, seed)
+
+    def test_scenario_i_round_start_docked_relay_saved_on(self) -> None:
+        """(i) with the backup relay saved on, as the sub file ships it: off from 0.5 s for 120 s."""
+        for seed in RUN_ORDERS:
+            check_scenario_i(self.built_net, seed, backup_saved_on=True)
 
     def test_scenario_j_dock_reactor_broken_file_order_and_40_seeds(self) -> None:
         """(j) Docking with broken reactor switches backups off within 0.5 s of A=1 and holds >=90% supply."""

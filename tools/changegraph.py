@@ -11,6 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tools import circuitbox
 from tools import subfile
 
 BASE_REV = "161c3e0"
@@ -29,6 +30,17 @@ class AttrChange:
 
 
 @dataclass(frozen=True)
+class CircuitBoxSummary:
+    """Summary of one circuit box in the submarine diff."""
+
+    name: str
+    position: str
+    parts: tuple[str, ...]
+    inputs: tuple[tuple[str, str], ...]
+    outputs: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
 class ChangeGraph:
     """Structured diff between before and after submarine states."""
 
@@ -40,6 +52,7 @@ class ChangeGraph:
     removed_connections: tuple[tuple[str, str], ...]
     added_links: tuple[tuple[str, str], ...] = ()
     removed_links: tuple[tuple[str, str], ...] = ()
+    circuit_boxes: tuple[CircuitBoxSummary, ...] = ()
 
 
 def _is_wire(elem: ET.Element) -> bool:
@@ -62,6 +75,19 @@ def _item_key(elem: ET.Element) -> str:
     return _entity_key(elem)
 
 
+def _is_circuitbox(elem: ET.Element) -> bool:
+    """Return True if an `<Item>` is a circuit box."""
+    return (elem.get("identifier") or "").lower() == "circuitbox"
+
+
+def _box_position(rect: str) -> str:
+    """Return `"x,y"` position string from a box `rect` attribute."""
+    if not rect:
+        return ""
+    parts = [int(float(v)) for v in rect.split(",")]
+    return f"{parts[0]},{parts[1]}"
+
+
 def _extract_state(
     xml_text: str,
 ) -> tuple[
@@ -69,13 +95,13 @@ def _extract_state(
     dict[str, ET.Element],
     set[tuple[str, str]],
     set[tuple[str, str]],
+    tuple[CircuitBoxSummary, ...],
 ]:
-    """Extract root attrs, non-wire items keyed by ID, wire connections, and linked edges."""
+    """Extract root attrs, non-wire non-box items, flattened connections, links, and boxes."""
     root = ET.fromstring(xml_text.lstrip("\ufeff"))
     root_attrs = dict(root.attrib)
     all_by_id: dict[str, ET.Element] = {}
     items_by_id: dict[str, ET.Element] = {}
-    wire_ends: dict[str, list[tuple[str, str]]] = {}
 
     for elem in root:
         eid = elem.get("ID")
@@ -84,27 +110,18 @@ def _extract_state(
         if elem.tag != "Item":
             continue
         item_id = eid or ""
-        if not _is_wire(elem):
+        if not _is_wire(elem) and not _is_circuitbox(elem):
             items_by_id[item_id] = elem
-        cp = elem.find("ConnectionPanel")
-        if cp is None:
-            continue
-        label = _item_key(elem)
-        for pin in cp:
-            if pin.tag not in ("input", "output"):
-                continue
-            pin_name = pin.get("name") or ""
-            for link in pin.findall("link"):
-                wid = link.get("w")
-                if wid is not None:
-                    wire_ends.setdefault(wid, []).append((label, pin_name))
 
+    flat = circuitbox.flatten_graph(root)
     connections: set[tuple[str, str]] = set()
-    for ends in wire_ends.values():
-        if len(ends) != 2:
+    for (id_a, pin_a), (id_b, pin_b) in flat.undirected_edges:
+        elem_a = all_by_id.get(str(id_a))
+        elem_b = all_by_id.get(str(id_b))
+        if elem_a is None or elem_b is None:
             continue
-        a = f"{ends[0][0]}.{ends[0][1]}"
-        b = f"{ends[1][0]}.{ends[1][1]}"
+        a = f"{_item_key(elem_a)}.{pin_a}"
+        b = f"{_item_key(elem_b)}.{pin_b}"
         pair = (a, b) if a <= b else (b, a)
         connections.add(pair)
 
@@ -121,7 +138,33 @@ def _extract_state(
             dst_key = _entity_key(target) if target is not None else f"#{ref}"
             linked_edges.add((src_key, dst_key))
 
-    return root_attrs, items_by_id, connections, linked_edges
+    box_summaries: list[CircuitBoxSummary] = []
+    for box in flat.boxes:
+        part_keys = tuple(
+            sorted(
+                _item_key(all_by_id[str(cid)])
+                for cid in box.contained_comp_ids
+                if str(cid) in all_by_id
+            )
+        )
+        in_map = dict(box.input_labels)
+        out_map = dict(box.output_labels)
+        in_pins = sorted({w.from_name for w in box.wires if w.from_target == ""})
+        out_pins = sorted({w.to_name for w in box.wires if w.to_target == ""})
+        inputs = tuple((p, in_map.get(p, "")) for p in in_pins)
+        outputs = tuple((p, out_map.get(p, "")) for p in out_pins)
+        box_summaries.append(
+            CircuitBoxSummary(
+                name=box.name,
+                position=_box_position(box.rect),
+                parts=part_keys,
+                inputs=inputs,
+                outputs=outputs,
+            )
+        )
+    box_summaries.sort(key=lambda b: (b.name, b.position))
+
+    return root_attrs, items_by_id, connections, linked_edges, tuple(box_summaries)
 
 
 def _collect_item_attrs(elem: ET.Element) -> dict[str, str]:
@@ -153,8 +196,8 @@ def compute_changegraph(before_xml: str, after_xml: str) -> ChangeGraph:
     Returns:
         `ChangeGraph` describing every structural and attribute delta.
     """
-    before_root, before_items, before_conns, before_links = _extract_state(before_xml)
-    after_root, after_items, after_conns, after_links = _extract_state(after_xml)
+    before_root, before_items, before_conns, before_links, before_boxes = _extract_state(before_xml)
+    after_root, after_items, after_conns, after_links, after_boxes = _extract_state(after_xml)
 
     root_changes: list[AttrChange] = []
     for k in sorted(set(before_root) | set(after_root)):
@@ -188,6 +231,8 @@ def compute_changegraph(before_xml: str, after_xml: str) -> ChangeGraph:
     added_links = tuple(sorted(after_links - before_links))
     removed_links = tuple(sorted(before_links - after_links))
 
+    added_boxes = tuple(b for b in after_boxes if b not in set(before_boxes))
+
     return ChangeGraph(
         root_attr_changes=tuple(root_changes),
         added_items=tuple(added_items),
@@ -197,6 +242,7 @@ def compute_changegraph(before_xml: str, after_xml: str) -> ChangeGraph:
         removed_connections=removed_conns,
         added_links=added_links,
         removed_links=removed_links,
+        circuit_boxes=added_boxes,
     )
 
 
@@ -234,6 +280,14 @@ def format_changegraph(cg: ChangeGraph) -> str:
     lines.append("== Linked entities added ==")
     for src, dst in cg.added_links:
         lines.append(f"  + {src} -> {dst}")
+    lines.append("== Circuit boxes ==")
+    for box in cg.circuit_boxes:
+        lines.append(f"  * {box.name} @{box.position} ({len(box.parts)} parts)")
+        lines.append(f"    parts: {', '.join(box.parts)}")
+        in_desc = ", ".join(f"{p}={lbl!r}" if lbl else p for p, lbl in box.inputs)
+        out_desc = ", ".join(f"{p}={lbl!r}" if lbl else p for p, lbl in box.outputs)
+        lines.append(f"    inputs ({len(box.inputs)}): {in_desc}")
+        lines.append(f"    outputs ({len(box.outputs)}): {out_desc}")
     return "\n".join(lines)
 
 

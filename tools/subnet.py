@@ -1,5 +1,12 @@
 """Netlist + checks for a decompressed Barotrauma sub XML."""
 import sys,os,glob,collections,json,xml.etree.ElementTree as ET
+from tools.circuitbox import (
+    FlattenedGraph,
+    ParsedCircuitBox,
+    flatten_graph,
+    flatten_xml,
+    parse_circuit_boxes,
+)
 GAME=os.environ.get("BAROTRAUMA_DIR","D:/Steam Library/steamapps/common/Barotrauma")
 def load(path):
     return ET.fromstring(open(path,'rb').read().decode('utf-8-sig'))

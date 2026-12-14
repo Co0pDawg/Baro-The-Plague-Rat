@@ -24,5 +24,6 @@ All changes to *The Plague Rat - H&H Updated* are applied programmatically via `
   - Linked each valve, weak point, and ballast pump (`1169,-249` and `-623,-249`) in both directions, matching vanilla Orca linking; left the bilge pump (`-1088,-200`) untouched.
 
 ### Changed
+- **Circuit boxes (`tools/fixes/circuit_boxes.py`):** Folded 92 loose logic components into six unlocked circuit boxes with labelled inputs and outputs and identical flattened signal behaviour: **Reactor control** (`16,-152`, 21 parts) and **Backup power and stealth** (`-64,-168`, 12 parts) in engineering, **Battery charge rate** (`416,-72`, 13 parts) and **Battery monitor** (`592,-40`, 32 parts) mid-ship, **Periscope cameras** (`832,216`, 9 parts) on the bridge, and **Docking hatch** (`208,424`, 5 parts) by the upper docking hatch. Power-carrying relays, door AND gates, and the stealth latch remain loose.
 - Renamed the submarine file to `The Plague Rat - H&H Updated.sub`, updated its `<Submarine name>` attribute to `The Plague Rat - H&H Updated`, and updated `filelist.xml`.
 - Added deterministic build, integrity/prefab checker, change graph, 60 fps wiring simulator, and unit/mutation test suite under `tools/` and `tests/`.

@@ -5,6 +5,7 @@ from __future__ import annotations
 from tools.fixes import (
     backup_battery,
     bat_indicator,
+    circuit_boxes,
     gun_power,
     pipe_valves,
     shore_power,
@@ -18,12 +19,14 @@ ALL_FIXES = (
     ("tidy", tidy.fix),
     ("pipe_valves", pipe_valves.fix),
     ("bat_indicator", bat_indicator.fix),
+    ("circuit_boxes", circuit_boxes.fix),
 )
 
 __all__ = [
     "ALL_FIXES",
     "backup_battery",
     "bat_indicator",
+    "circuit_boxes",
     "gun_power",
     "pipe_valves",
     "shore_power",
