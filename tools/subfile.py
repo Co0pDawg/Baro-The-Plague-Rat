@@ -5,7 +5,6 @@ from __future__ import annotations
 import gzip
 import io
 import os
-import subprocess
 import tempfile
 from pathlib import Path
 
@@ -150,32 +149,3 @@ def round_trip_check(path: Path | str) -> bool:
     if reloaded != original:
         raise SubfileError(f"Round-trip mismatch for {path}")
     return True
-
-
-def git_show_bytes(rev: str, rel_path: str, repo_root: Path | None = None) -> bytes:
-    """Read a tracked file blob directly from git without touching the working tree.
-
-    Args:
-        rev: Git commit, tag, or branch revision.
-        rel_path: Repository-relative POSIX path to the file.
-        repo_root: Optional working directory for git.
-
-    Returns:
-        Raw bytes of the file at the requested revision.
-
-    Raises:
-        SubfileError: If git fails to read the blob.
-    """
-    cmd = ["git", "show", f"{rev}:{rel_path}"]
-    cwd = repo_root if repo_root is not None else Path.cwd()
-    result = subprocess.run(
-        cmd,
-        cwd=cwd,
-        capture_output=True,
-        check=False,
-        timeout=30,
-    )
-    if result.returncode != 0:
-        err_msg = result.stderr.decode("utf-8", errors="replace").strip()
-        raise SubfileError(f"git show {rev}:{rel_path} failed: {err_msg}")
-    return result.stdout

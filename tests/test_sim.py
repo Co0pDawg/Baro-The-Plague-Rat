@@ -14,7 +14,7 @@ from tools import build
 from tools import sim
 from tools import subfile
 
-BUILT_SUB = REPO_ROOT / "The Plague Rat - H&H Updated" / "The Plague Rat - H&H Updated.sub"
+BUILT_SUB = build.OUTPUT_SUB_PATH
 SEEDS = tuple(range(40))
 RUN_ORDERS: tuple[int | None, ...] = (None, *SEEDS)
 
@@ -267,15 +267,39 @@ def check_scenario_j(built_net: sim.Netlist, seed: int | None) -> None:
     )
 
 
+def check_scenario_k(built_net: sim.Netlist, seed: int | None) -> None:
+    """Assert scenario (k): undock after 60 s live dock clears shore mode and restores turbine."""
+    load_kw = 1800.0
+    expected_turbine = load_kw / 100.0
+    samples, undock_frame = sim.run_scenario_undock_after_handoff(
+        built_net, seed=seed, load_kw=load_kw
+    )
+    min_ratio = min(s.total_supply / s.grid_load for s in samples)
+    assert min_ratio >= 0.95, f"seed={seed} min supply ratio {min_ratio:.4f} < 0.95"
+
+    shore_deadline = undock_frame + int(round(1.0 * sim.FPS))
+    assert shore_deadline < len(samples), f"seed={seed} insufficient frames after undock"
+    for idx in range(shore_deadline, len(samples)):
+        assert samples[idx].shore_mode_a == "0", (
+            f"seed={seed} frame={idx} shore_mode_a={samples[idx].shore_mode_a!r} != '0' after undock"
+        )
+
+    turbine_deadline = undock_frame + int(round(5.0 * sim.FPS))
+    assert turbine_deadline < len(samples), f"seed={seed} insufficient frames for turbine check"
+    for idx in range(turbine_deadline, len(samples)):
+        cmd = samples[idx].reactor_commanded_turbine
+        assert cmd is not None and abs(cmd - expected_turbine) < 1e-6, (
+            f"seed={seed} frame={idx} commanded_turbine={cmd} != {expected_turbine} after undock"
+        )
+
+
 class TestSimulator(unittest.TestCase):
     """Run all simulation scenarios in XML file order plus 40 shuffled update-order seeds."""
 
     @classmethod
     def setUpClass(cls) -> None:
         """Extract netlists once from the real built and unmodified `.sub` files."""
-        base_xml = subfile.read_sub_bytes(
-            subfile.git_show_bytes(build.BASE_REV, build.BASE_SUB_REL, REPO_ROOT)
-        )
+        base_xml = subfile.read_sub(build.BASE_SUB_PATH)
         built_xml = subfile.read_sub(BUILT_SUB)
         cls.base_net = sim.extract_netlist(base_xml)
         cls.built_net = sim.extract_netlist(built_xml)
@@ -339,6 +363,11 @@ class TestSimulator(unittest.TestCase):
         """(j) Docking with broken reactor switches backups off within 0.5 s of A=1 and holds >=90% supply."""
         for seed in RUN_ORDERS:
             check_scenario_j(self.built_net, seed)
+
+    def test_scenario_k_undock_after_handoff_file_order_and_40_seeds(self) -> None:
+        """(k) Undocking after 60 s live dock clears shore mode <=1 s, turbine <=5 s, supply >=95%."""
+        for seed in RUN_ORDERS:
+            check_scenario_k(self.built_net, seed)
 
 
 if __name__ == "__main__":

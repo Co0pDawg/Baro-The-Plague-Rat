@@ -1,7 +1,7 @@
 import sys,os,collections,re
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from subnet import *
-s=Sub(sys.argv[1]); P=prefabs(os.path.join(os.path.dirname(os.path.abspath(__file__)),'prefabs.json'))
+s=Sub(sys.argv[1]); P=prefabs(os.environ.get('PREFABS_CACHE') or os.path.join(os.path.dirname(os.path.abspath(__file__)),'prefabs.json'))
 print('== integrity'); print('dup ids',s.dups)
 ids=set(s.byid)
 for e in s.root:

@@ -1,6 +1,6 @@
 # Changelog
 
-All changes to *The Plague Rat - H&H Updated* are applied programmatically via `python -I tools/build.py` from the unmodified upstream submarine (`161c3e0`).
+All changes to *The Plague Rat - H&H Updated* are applied programmatically via `python -I tools/build.py` from the unmodified upstream submarine in `base/The Plague Rat 2.9.4.sub`.
 
 ## Unreleased
 

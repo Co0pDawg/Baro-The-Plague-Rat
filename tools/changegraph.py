@@ -11,12 +11,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tools import build
 from tools import circuitbox
 from tools import subfile
 
-BASE_REV = "161c3e0"
-BASE_SUB_PATH = "The Plague Rat - H&H Updated/The Plague Rat 2.9.4.sub"
-BUILT_SUB_PATH = REPO_ROOT / "The Plague Rat - H&H Updated" / "The Plague Rat - H&H Updated.sub"
+BASE_SUB_PATH = build.BASE_SUB_PATH
+BUILT_SUB_PATH = build.OUTPUT_SUB_PATH
 
 
 @dataclass(frozen=True)
@@ -55,26 +55,6 @@ class ChangeGraph:
     circuit_boxes: tuple[CircuitBoxSummary, ...] = ()
 
 
-def _is_wire(elem: ET.Element) -> bool:
-    """Return True if an `<Item>` is a wire (not a docking port)."""
-    return elem.find("Wire") is not None and elem.find("DockingPort") is None
-
-
-def _entity_key(elem: ET.Element) -> str:
-    """Return canonical content label `identifier@x,y` (or `Tag@x,y`) for an entity."""
-    idf = elem.get("identifier") or elem.tag
-    raw_rect = elem.get("rect")
-    if raw_rect:
-        parts = [int(float(v)) for v in raw_rect.split(",")]
-        return f"{idf}@{parts[0]},{parts[1]}"
-    return f"{idf}#{elem.get('ID') or ''}"
-
-
-def _item_key(elem: ET.Element) -> str:
-    """Return canonical content label `identifier@x,y` for an item."""
-    return _entity_key(elem)
-
-
 def _is_circuitbox(elem: ET.Element) -> bool:
     """Return True if an `<Item>` is a circuit box."""
     return (elem.get("identifier") or "").lower() == "circuitbox"
@@ -110,7 +90,7 @@ def _extract_state(
         if elem.tag != "Item":
             continue
         item_id = eid or ""
-        if not _is_wire(elem) and not _is_circuitbox(elem):
+        if not circuitbox.is_wire_item(elem) and not _is_circuitbox(elem):
             items_by_id[item_id] = elem
 
     flat = circuitbox.flatten_graph(root)
@@ -120,8 +100,8 @@ def _extract_state(
         elem_b = all_by_id.get(str(id_b))
         if elem_a is None or elem_b is None:
             continue
-        a = f"{_item_key(elem_a)}.{pin_a}"
-        b = f"{_item_key(elem_b)}.{pin_b}"
+        a = f"{circuitbox.item_key(elem_a)}.{pin_a}"
+        b = f"{circuitbox.item_key(elem_b)}.{pin_b}"
         pair = (a, b) if a <= b else (b, a)
         connections.add(pair)
 
@@ -130,19 +110,19 @@ def _extract_state(
         raw_linked = elem.get("linked") or ""
         if not raw_linked:
             continue
-        src_key = _item_key(elem)
+        src_key = circuitbox.item_key(elem)
         for ref in raw_linked.split(","):
             if not ref:
                 continue
             target = all_by_id.get(ref)
-            dst_key = _entity_key(target) if target is not None else f"#{ref}"
+            dst_key = circuitbox.item_key(target) if target is not None else f"#{ref}"
             linked_edges.add((src_key, dst_key))
 
     box_summaries: list[CircuitBoxSummary] = []
     for box in flat.boxes:
         part_keys = tuple(
             sorted(
-                _item_key(all_by_id[str(cid)])
+                circuitbox.item_key(all_by_id[str(cid)])
                 for cid in box.contained_comp_ids
                 if str(cid) in all_by_id
             )
@@ -209,16 +189,16 @@ def compute_changegraph(before_xml: str, after_xml: str) -> ChangeGraph:
     before_ids = set(before_items)
     after_ids = set(after_items)
 
-    added_items = sorted(_item_key(after_items[i]) for i in (after_ids - before_ids))
-    removed_items = sorted(_item_key(before_items[i]) for i in (before_ids - after_ids))
+    added_items = sorted(circuitbox.item_key(after_items[i]) for i in (after_ids - before_ids))
+    removed_items = sorted(circuitbox.item_key(before_items[i]) for i in (before_ids - after_ids))
 
     item_changes: list[AttrChange] = []
-    for item_id in sorted(before_ids & after_ids, key=lambda x: _item_key(before_items[x])):
+    for item_id in sorted(before_ids & after_ids, key=lambda x: circuitbox.item_key(before_items[x])):
         b_elem = before_items[item_id]
         a_elem = after_items[item_id]
         b_attrs = _collect_item_attrs(b_elem)
         a_attrs = _collect_item_attrs(a_elem)
-        subj = _item_key(b_elem)
+        subj = circuitbox.item_key(b_elem)
         for k in sorted(set(b_attrs) | set(a_attrs)):
             old = b_attrs.get(k, "")
             new = a_attrs.get(k, "")
@@ -294,7 +274,7 @@ def format_changegraph(cg: ChangeGraph) -> str:
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point for `tools/changegraph.py [<before> <after>]`.
 
-    With no arguments, compares git `161c3e0` unmodified sub against the built sub.
+    With no arguments, compares the tracked `base/` unmodified sub against the built sub.
 
     Args:
         argv: Optional CLI argument list.
@@ -305,9 +285,7 @@ def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     try:
         if len(args) == 0:
-            before_xml = subfile.read_sub_bytes(
-                subfile.git_show_bytes(BASE_REV, BASE_SUB_PATH, REPO_ROOT)
-            )
+            before_xml = subfile.read_sub_or_xml(BASE_SUB_PATH)
             after_xml = subfile.read_sub_or_xml(BUILT_SUB_PATH)
         elif len(args) == 2:
             before_xml = subfile.read_sub_or_xml(args[0])

@@ -13,7 +13,6 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from tests.test_changegraph import EXPECTED_CHANGEGRAPH
-from tests.test_circuit_boxes import BUILT_SUB_REL, PRE_BOX_REV
 from tests.test_sim import (
     check_scenario_a,
     check_scenario_b,
@@ -40,7 +39,7 @@ from tools.xmltext import (
     set_attr_in_tag,
 )
 
-BUILT_SUB = REPO_ROOT / "The Plague Rat - H&H Updated" / "The Plague Rat - H&H Updated.sub"
+BUILT_SUB = build.OUTPUT_SUB_PATH
 
 
 def _find_box_and_cb_id(
@@ -63,13 +62,9 @@ class TestMutations(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        """Load baseline, pre-box (`92ac199`), built XML, and prefabs once."""
-        cls.base_xml = subfile.read_sub_bytes(
-            subfile.git_show_bytes(build.BASE_REV, build.BASE_SUB_REL, REPO_ROOT)
-        )
-        cls.pre_box_xml = subfile.read_sub_bytes(
-            subfile.git_show_bytes(PRE_BOX_REV, BUILT_SUB_REL, REPO_ROOT)
-        )
+        """Load baseline from `base/`, pre-box XML in memory, built XML, and prefabs once."""
+        cls.base_xml = subfile.read_sub(build.BASE_SUB_PATH)
+        cls.pre_box_xml = build.build_xml(cls.base_xml, skip=("circuit_boxes",))
         cls.pre_box_flat = circuitbox.flatten_xml(cls.pre_box_xml)
         cls.built_xml = subfile.read_sub(BUILT_SUB)
         cls.base_net = sim.extract_netlist(cls.base_xml)
@@ -390,6 +385,194 @@ class TestMutations(unittest.TestCase):
         self.assertTrue(
             any("has loose <link" in f for f in failures),
             f"Expected loose <link> failure on contained part, got {failures}",
+        )
+
+    # --- Untested check.py rule-family mutation tests (#6, #11) ---
+
+    def test_mutant_check_duplicate_id(self) -> None:
+        """Duplicate entity IDs fail `check.py` with the duplicate ID message."""
+        xml = (
+            '<Submarine name="Test">'
+            '<Item identifier="lamp" ID="10" rect="0,0,16,16" />'
+            '<Item identifier="lamp" ID="10" rect="32,0,16,16" />'
+            "</Submarine>"
+        )
+        failures, _ = check.check_xml(xml, prefabs=self.prefabs)
+        self.assertTrue(
+            any("duplicate ID 10" in f for f in failures),
+            f"Expected duplicate ID failure, got {failures}",
+        )
+
+    def test_mutant_check_out_of_range_id(self) -> None:
+        """Entity ID above `MAX_VALID_ID` (or <= 0) fails `check.py` with range message."""
+        xml = (
+            '<Submarine name="Test">'
+            '<Item identifier="lamp" ID="65531" rect="0,0,16,16" />'
+            '<Item identifier="lamp" ID="0" rect="32,0,16,16" />'
+            "</Submarine>"
+        )
+        failures, _ = check.check_xml(xml, prefabs=self.prefabs)
+        self.assertTrue(
+            any("ID 65531 out of valid range" in f for f in failures),
+            f"Expected high out-of-range ID failure, got {failures}",
+        )
+        self.assertTrue(
+            any("ID 0 out of valid range" in f for f in failures),
+            f"Expected zero out-of-range ID failure, got {failures}",
+        )
+
+    def test_mutant_check_bad_contained_ref(self) -> None:
+        """An `ItemContainer` referencing a missing entity ID fails `check.py`."""
+        xml = (
+            '<Submarine name="Test">'
+            '<Item identifier="steelcabinet" ID="10" rect="0,0,64,64">'
+            '<ItemContainer contained="99999" />'
+            "</Item>"
+            "</Submarine>"
+        )
+        failures, _ = check.check_xml(xml, prefabs=self.prefabs)
+        self.assertTrue(
+            any("bad contained ref 99999" in f for f in failures),
+            f"Expected bad contained ref failure, got {failures}",
+        )
+
+    def test_mutant_check_wire_with_one_end(self) -> None:
+        """A wire linked on only one end fails `check.py` with the 1-end message."""
+        xml = (
+            '<Submarine name="Test">'
+            '<Item identifier="redwire" ID="1" rect="0,0,16,16"><Wire /></Item>'
+            '<Item identifier="notcomponent" ID="2" rect="16,0,16,16">'
+            '<ConnectionPanel><output name="signal_out"><link w="1" /></output></ConnectionPanel>'
+            "</Item>"
+            "</Submarine>"
+        )
+        failures, _ = check.check_xml(xml, prefabs=self.prefabs)
+        self.assertTrue(
+            any("wire #1 (redwire) has 1 end(s)" in f for f in failures),
+            f"Expected one-end wire failure, got {failures}",
+        )
+
+    def test_mutant_check_pin_kind_mismatch(self) -> None:
+        """A pin whose `<input>`/`<output>` tag disagrees with its prefab fails `check.py`."""
+        xml = (
+            '<Submarine name="Test">'
+            '<Item identifier="notcomponent" ID="2" rect="16,0,16,16">'
+            '<ConnectionPanel><input name="signal_out" /></ConnectionPanel>'
+            "</Item>"
+            "</Submarine>"
+        )
+        failures, _ = check.check_xml(xml, prefabs=self.prefabs)
+        self.assertTrue(
+            any("pin kind mismatch on #2 notcomponent.signal_out: expected output, got input" in f for f in failures),
+            f"Expected pin kind mismatch failure, got {failures}",
+        )
+
+    def test_mutant_check_power_to_signal_link(self) -> None:
+        """A wire joining a power pin to a signal pin fails `check.py`."""
+        xml = (
+            '<Submarine name="Test">'
+            '<Item identifier="redwire" ID="1" rect="0,0,16,16"><Wire /></Item>'
+            '<Item identifier="lamp" ID="2" rect="16,0,16,16">'
+            '<ConnectionPanel><input name="power_in"><link w="1" /></input></ConnectionPanel>'
+            "</Item>"
+            '<Item identifier="notcomponent" ID="3" rect="32,0,16,16">'
+            '<ConnectionPanel><output name="signal_out"><link w="1" /></output></ConnectionPanel>'
+            "</Item>"
+            "</Submarine>"
+        )
+        failures, _ = check.check_xml(xml, prefabs=self.prefabs)
+        self.assertTrue(
+            any("power<->signal wire #1:" in f for f in failures),
+            f"Expected power<->signal wire failure, got {failures}",
+        )
+
+    def test_mutant_check_invalid_power_link(self) -> None:
+        """Joining two `power_in` pins on non-junctionbox/non-dock items fails `check.py`."""
+        xml = (
+            '<Submarine name="Test">'
+            '<Item identifier="redwire" ID="1" rect="0,0,16,16"><Wire /></Item>'
+            '<Item identifier="lamp" ID="2" rect="16,0,16,16">'
+            '<ConnectionPanel><input name="power_in"><link w="1" /></input></ConnectionPanel>'
+            "</Item>"
+            '<Item identifier="pump" ID="3" rect="32,0,64,64">'
+            '<ConnectionPanel><input name="power_in"><link w="1" /></input></ConnectionPanel>'
+            "</Item>"
+            "</Submarine>"
+        )
+        failures, _ = check.check_xml(xml, prefabs=self.prefabs)
+        self.assertTrue(
+            any("invalid power link wire #1:" in f for f in failures),
+            f"Expected invalid power link failure, got {failures}",
+        )
+
+    def test_mutant_check_one_sided_box_pin(self) -> None:
+        """A circuit-box pin wired on only one side (outside-only or inside-only) fails `check.py`."""
+        blocks = iter_item_blocks(self.built_xml)
+        dock_box = find_one(blocks, identifier="circuitbox", xy=(208, 424), label="Box F")
+
+        # Outside-only: drop all inside <Wire> entries from signal_in0.
+        inside_wire_re = re.compile(
+            r'[ \t]*<Wire\b[^>]*>\r?\n'
+            r'[ \t]*<From name="signal_in0" target="" />\r?\n'
+            r'[ \t]*<To[^>]*/>\r?\n'
+            r'[ \t]*</Wire>\r?\n',
+        )
+        box_outside_only, count = inside_wire_re.subn("", dock_box.text)
+        self.assertGreaterEqual(count, 1)
+        xml_outside_only = apply_replacements(
+            self.built_xml, [(dock_box.start, dock_box.end, box_outside_only)]
+        )
+        failures_out, _ = check.check_xml(xml_outside_only, prefabs=self.prefabs)
+        self.assertTrue(
+            any("box pin 'signal_in0' has outside wire(s) but no inside <Wire>" in f for f in failures_out),
+            f"Expected outside-only box pin failure, got {failures_out}",
+        )
+
+        # Inside-only: clear outside <link> on signal_out0.
+        outside_pin_re = re.compile(
+            r'(<output name="signal_out0">).*?(</output>)',
+            re.S,
+        )
+        box_inside_only, count2 = outside_pin_re.subn(r"\1\2", dock_box.text, count=1)
+        self.assertEqual(count2, 1)
+        xml_inside_only = apply_replacements(
+            self.built_xml, [(dock_box.start, dock_box.end, box_inside_only)]
+        )
+        failures_in, _ = check.check_xml(xml_inside_only, prefabs=self.prefabs)
+        self.assertTrue(
+            any("box pin 'signal_out0' has inside <Wire>(s) but no outside wire" in f for f in failures_in),
+            f"Expected inside-only box pin failure, got {failures_in}",
+        )
+
+    def test_mutant_check_box_component_without_circuitboxcomponent_tag(self) -> None:
+        """A contained box component lacking the `circuitboxcomponent` tag fails `check.py`."""
+        blocks = iter_item_blocks(self.built_xml)
+        and_546 = find_one(blocks, identifier="andcomponent", xy=(208, 424), label="dock AND")
+        mutated = set_attr_in_tag(and_546.text, "Item", "identifier", "lamp")
+        mutated_xml = apply_replacements(self.built_xml, [(and_546.start, and_546.end, mutated)])
+        failures, _ = check.check_xml(mutated_xml, prefabs=self.prefabs)
+        self.assertTrue(
+            any("lacks circuitboxcomponent prefab tag" in f for f in failures),
+            f"Expected missing circuitboxcomponent tag failure, got {failures}",
+        )
+
+    def test_mutant_check_unknown_wired_identifier(self) -> None:
+        """A wired item with an unknown prefab identifier fails `check.py`."""
+        xml = (
+            '<Submarine name="Test">'
+            '<Item identifier="redwire" ID="1" rect="0,0,16,16"><Wire /></Item>'
+            '<Item identifier="nonexistent_device" ID="2" rect="16,0,16,16">'
+            '<ConnectionPanel><input name="signal_in"><link w="1" /></input></ConnectionPanel>'
+            "</Item>"
+            '<Item identifier="notcomponent" ID="3" rect="32,0,16,16">'
+            '<ConnectionPanel><output name="signal_out"><link w="1" /></output></ConnectionPanel>'
+            "</Item>"
+            "</Submarine>"
+        )
+        failures, _ = check.check_xml(xml, prefabs=self.prefabs)
+        self.assertTrue(
+            any("unknown prefab for wired item #2 nonexistent_device" in f for f in failures),
+            f"Expected unknown wired prefab failure, got {failures}",
         )
 
 

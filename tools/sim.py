@@ -1414,6 +1414,38 @@ def run_scenario_dock_reactor_broken(
     return sim.run_seconds(70.0, grid_load=load_kw, outpost_live=True)
 
 
+def run_scenario_undock_after_handoff(
+    source: str | Netlist,
+    seed: int | None,
+    load_kw: float = 1800.0,
+) -> tuple[list[FrameSample], int]:
+    """Scenario (k): dock at a live outpost for 60 s (hold switch off), then undock.
+
+    Returns:
+        Tuple `(samples, undock_frame)` covering the 60 s docked phase followed by
+        15 s undocked recovery, where `undock_frame` is the first frame after undocking.
+    """
+    sim = Simulator(source, seed=seed)
+    assert isinstance(sim.reactor, ReactorNode)
+    assert isinstance(sim.dock, DockingPortNode)
+    assert isinstance(sim.hold_switch, ControllerNode)
+    assert isinstance(sim.stealth_relay, RelayNode)
+    assert isinstance(sim.backup_relay, RelayNode)
+    sim.dock.docked = False
+    sim.hold_switch.state = False
+    sim.stealth_relay.is_on = False
+    sim.backup_relay.is_on = False
+    sim.reactor.set_steady_state(load_kw)
+    # Settle undocked so ramp resets to 0 before docking.
+    sim.run_seconds(2.0, grid_load=load_kw, outpost_live=False)
+    sim.dock.docked = True
+    docked_samples = sim.run_seconds(60.0, grid_load=load_kw, outpost_live=True)
+    undock_frame = len(docked_samples)
+    sim.dock.docked = False
+    undocked_samples = sim.run_seconds(15.0, grid_load=load_kw, outpost_live=False)
+    return docked_samples + undocked_samples, undock_frame
+
+
 def max_consecutive_below(
     samples: Sequence[FrameSample],
     ratio_threshold: float,

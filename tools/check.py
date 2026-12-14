@@ -19,10 +19,16 @@ from tools import subfile
 from tools import subnet
 
 MAX_VALID_ID = 65530
-POWER_PINS = frozenset({"power", "power_in", "power_out"})
 CIRCUITBOX_COMP_CAPACITY = 64
 CIRCUITBOX_WIRE_SLOTS = 10
 CIRCUITBOX_WIRE_STACK = 32
+# Legacy items without an explicit `identifier` attribute receive
+# `legacyitem_<name without spaces>` in Barotrauma (`ItemPrefab.DetermineIdentifier`
+# and `ItemPrefab.GenerateLegacyIdentifier`, `ItemPrefab.cs:1172-1190`).
+LEGACY_ITEM_PREFIX = "legacyitem_"
+# Wired items whose prefab identifier is intentionally allowed to be absent from the
+# loaded prefab map. Empty today because legacy items resolve via `ItemPrefab.cs:1172-1190`.
+ALLOWED_UNKNOWN_WIRED_IDENTIFIERS: frozenset[str] = frozenset()
 
 
 def load_prefabs(prefabs_path: Path | str | None = None) -> dict[str, dict[str, object]]:
@@ -43,11 +49,6 @@ def load_prefabs(prefabs_path: Path | str | None = None) -> dict[str, dict[str, 
             data = json.load(handle)
         return dict(data)
     return dict(subnet.prefabs(cache=None))
-
-
-def _is_wire_item(elem: ET.Element) -> bool:
-    """Return True if an `<Item>` is a standalone wire (not a docking port)."""
-    return elem.find("Wire") is not None and elem.find("DockingPort") is None
 
 
 def _has_jb_or_dock_tag(elem: ET.Element) -> bool:
@@ -72,13 +73,34 @@ def _is_pump_item(elem: ET.Element) -> bool:
     return elem.find("Pump") is not None or idf in ("pump", "smallpump")
 
 
+def _resolve_prefab_key(
+    identifier: str,
+    prefabs: dict[str, dict[str, object]],
+) -> str | None:
+    """Resolve `identifier` to a key in `prefabs`, handling legacy item prefixes.
+
+    Barotrauma generates `legacyitem_<name without spaces>` for legacy prefabs
+    (`ItemPrefab.cs:1172-1190`) and falls back to alias/base lookup in
+    `ItemPrefab.Find` (`ItemPrefab.cs:1745-1756`). If a prefab cache omitted
+    legacy entries, fall back to the stripped base identifier when present.
+    """
+    key = identifier.lower()
+    if key in prefabs:
+        return key
+    if key.startswith(LEGACY_ITEM_PREFIX):
+        stripped = key[len(LEGACY_ITEM_PREFIX) :]
+        if stripped and stripped in prefabs:
+            return stripped
+    return None
+
+
 def _resolve_prefab_pins(
     identifier: str,
     prefabs: dict[str, dict[str, object]],
 ) -> dict[str, list[object]] | None:
     """Resolve prefab pin definitions, following `variantof` chains."""
-    key = identifier.lower()
-    if key not in prefabs:
+    key = _resolve_prefab_key(identifier, prefabs)
+    if key is None:
         return None
     seen: set[str] = set()
     cur = key
@@ -102,8 +124,8 @@ def _resolve_prefab_tags(
     prefabs: dict[str, dict[str, object]],
 ) -> set[str] | None:
     """Resolve prefab tag set (lowercase, stripped) following `variantof` chains."""
-    key = identifier.lower()
-    if key not in prefabs:
+    key = _resolve_prefab_key(identifier, prefabs)
+    if key is None:
         return None
     tags: set[str] = set()
     seen: set[str] = set()
@@ -233,7 +255,7 @@ def _check_circuit_boxes(
             comp_elem = by_id[str(comp.item_id)]
             if prefab_map:
                 tags = _resolve_prefab_tags(comp_elem.get("identifier") or "", prefab_map)
-                if tags is not None and "circuitboxcomponent" not in tags:
+                if tags is None or "circuitboxcomponent" not in tags:
                     failures.append(
                         f"{box_label}: contained component #{comp.item_id} ({comp_elem.get('identifier')}) "
                         "lacks circuitboxcomponent prefab tag"
@@ -464,7 +486,7 @@ def check_xml(
 
     # Wires and <link w="..."> references.
     wires: dict[str, ET.Element] = {
-        e.get("ID") or "": e for e in items if _is_wire_item(e)
+        e.get("ID") or "": e for e in items if circuitbox.is_wire_item(e)
     }
     wire_ends: dict[str, list[tuple[ET.Element, str, str]]] = collections.defaultdict(list)
     for item in items:
@@ -511,10 +533,18 @@ def check_xml(
         for item in items:
             idf = item.get("identifier") or ""
             pins = _resolve_prefab_pins(idf, prefab_map)
-            if pins is None:
-                unknown_ids[idf.lower()] += 1
-                continue
             cp = item.find("ConnectionPanel")
+            if pins is None:
+                is_wired = cp is not None and any(
+                    pin.tag in ("input", "output") and pin.findall("link") for pin in cp
+                )
+                if is_wired and idf.lower() not in ALLOWED_UNKNOWN_WIRED_IDENTIFIERS:
+                    failures.append(
+                        f"unknown prefab for wired item #{item.get('ID')} {idf}"
+                    )
+                else:
+                    unknown_ids[idf.lower()] += 1
+                continue
             if cp is None:
                 continue
             for pin in cp:
@@ -544,8 +574,8 @@ def check_xml(
         if len(ends) != 2:
             continue
         (item_a, pin_a, kind_a), (item_b, pin_b, kind_b) = ends
-        a_power = pin_a in POWER_PINS
-        b_power = pin_b in POWER_PINS
+        a_power = pin_a in circuitbox.POWER_PINS
+        b_power = pin_b in circuitbox.POWER_PINS
         if a_power or b_power:
             if not (a_power and b_power):
                 failures.append(

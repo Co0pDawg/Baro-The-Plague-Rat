@@ -1,7 +1,8 @@
-"""Build the patched submarine file deterministically from the unmodified git base."""
+"""Build the patched submarine file deterministically from the tracked base sub."""
 
 from __future__ import annotations
 
+from collections.abc import Collection
 import hashlib
 from pathlib import Path
 import sys
@@ -13,10 +14,9 @@ if str(REPO_ROOT) not in sys.path:
 from tools import check
 from tools import subfile
 from tools.fixes import ALL_FIXES
-from tools.xmltext import set_attr_in_tag
+from tools.xmltext import XmlEditError, set_attr_in_tag
 
-BASE_REV = "161c3e0"
-BASE_SUB_REL = "The Plague Rat - H&H Updated/The Plague Rat 2.9.4.sub"
+BASE_SUB_PATH = REPO_ROOT / "base" / "The Plague Rat 2.9.4.sub"
 OUTPUT_SUB_PATH = (
     REPO_ROOT / "The Plague Rat - H&H Updated" / "The Plague Rat - H&H Updated.sub"
 )
@@ -24,25 +24,62 @@ OLD_SUB_NAME = "The Plague Rat 2.9.4"
 NEW_SUB_NAME_XML = "The Plague Rat - H&amp;H Updated"
 
 
-def build_xml(base_xml: str) -> str:
-    """Apply fixes A-E and package rename to unmodified submarine XML text.
+def derive_checkval(xml_text: str) -> str:
+    """Derive a deterministic 31-bit non-negative integer `checkval` from XML content.
+
+    Matches Barotrauma's `Submarine.SaveToXElement` (`Submarine.cs:2120`,
+    `Rand.Int(int.MaxValue)`) and `SubmarineInfo.Init` (`SubmarineInfo.cs:91,485`,
+    32-bit signed `int` `EqualityCheckVal`).
 
     Args:
-        base_xml: Unmodified submarine XML text from commit `161c3e0`.
+        xml_text: Submarine XML text containing a `<Submarine ... checkval="...">` header.
+
+    Returns:
+        Decimal string in `0..2147483647` derived from the first 31 bits of
+        SHA-256 over the XML text with `checkval=""`.
+    """
+    blanked = set_attr_in_tag(xml_text, "Submarine", "checkval", "")
+    digest = hashlib.sha256(blanked.encode("utf-8")).digest()
+    return str(int.from_bytes(digest[:4], "big") >> 1)
+
+
+def build_xml(base_xml: str, *, skip: Collection[str] = ()) -> str:
+    """Apply scripted fixes, package rename, and derived `checkval` to base XML.
+
+    Args:
+        base_xml: Unmodified submarine XML text from `BASE_SUB_PATH`.
+        skip: Optional collection of fix names from `ALL_FIXES` to skip.
 
     Returns:
         Patched submarine XML text.
+
+    Raises:
+        ValueError: If `skip` contains an unknown fix name.
+        XmlEditError: If any fix or header attribute update fails.
     """
+    skip_set = set(skip)
+    known_names = {name for name, _ in ALL_FIXES}
+    unknown_skip = skip_set - known_names
+    if unknown_skip:
+        raise ValueError(f"Unknown fix name(s) in skip: {sorted(unknown_skip)}")
+
     text = base_xml
-    for _, fix_fn in ALL_FIXES:
-        text = fix_fn(text)
-    return set_attr_in_tag(
+    for name, fix_fn in ALL_FIXES:
+        if name in skip_set:
+            continue
+        try:
+            text = fix_fn(text)
+        except Exception as err:
+            raise XmlEditError(f"{name}: {err}") from err
+    text = set_attr_in_tag(
         text,
         "Submarine",
         "name",
         NEW_SUB_NAME_XML,
         expected_old=OLD_SUB_NAME,
     )
+    new_checkval = derive_checkval(text)
+    return set_attr_in_tag(text, "Submarine", "checkval", new_checkval)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -52,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
         argv: Optional CLI argument list (expects no arguments).
 
     Returns:
-        0 on success, 1 on any error or check failure.
+        0 on success, 1 on any expected build/subfile error or check failure.
     """
     args = sys.argv[1:] if argv is None else argv
     if args:
@@ -60,10 +97,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        raw_base = subfile.git_show_bytes(BASE_REV, BASE_SUB_REL, REPO_ROOT)
-        base_xml = subfile.read_sub_bytes(raw_base)
+        base_xml = subfile.read_sub(BASE_SUB_PATH)
         built_xml = build_xml(base_xml)
-    except Exception as err:
+    except (XmlEditError, subfile.SubfileError) as err:
         print(f"FAIL build: {err}", file=sys.stderr)
         return 1
 
@@ -73,12 +109,22 @@ def main(argv: list[str] | None = None) -> int:
     if failures:
         return 1
 
-    subfile.write_sub(OUTPUT_SUB_PATH, built_xml)
-    subfile.round_trip_check(OUTPUT_SUB_PATH)
+    try:
+        subfile.write_sub(OUTPUT_SUB_PATH, built_xml)
+        subfile.round_trip_check(OUTPUT_SUB_PATH)
+    except subfile.SubfileError as err:
+        print(f"FAIL build: {err}", file=sys.stderr)
+        return 1
+
     digest = hashlib.sha256(OUTPUT_SUB_PATH.read_bytes()).hexdigest()
+    try:
+        display_path = OUTPUT_SUB_PATH.relative_to(REPO_ROOT)
+    except ValueError:
+        display_path = OUTPUT_SUB_PATH
     print(
-        f"OK built {OUTPUT_SUB_PATH.relative_to(REPO_ROOT)} "
-        f"sha256={digest} items={stats['items']} wires={stats['wires']}"
+        f"OK built {display_path} "
+        f"sha256={digest} items={stats['items']} wires={stats['wires']} "
+        f"unknown_skipped={stats['unknown_prefab_items']}"
     )
     return 0
 

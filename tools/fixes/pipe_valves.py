@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from tools.circuitbox import is_wire_item
 from tools.xmltext import (
     IdAllocator,
     ItemBlock,
@@ -94,11 +95,6 @@ def _contained_ids(blocks: list[ItemBlock]) -> set[int]:
     return contained
 
 
-def _is_wire_block(block: ItemBlock) -> bool:
-    """Return True if an item block is a wire (not a docking port)."""
-    return block.elem.find("Wire") is not None and block.elem.find("DockingPort") is None
-
-
 def _append_item_linked(block_text: str, target_id: int) -> str:
     """Append `target_id` to an `<Item>`'s `linked` attribute, adding it after `rect` if absent.
 
@@ -169,7 +165,7 @@ def fix(text: str) -> str:
     obstacles = [
         block
         for block in blocks
-        if block.item_id not in contained and not _is_wire_block(block)
+        if block.item_id not in contained and not is_wire_item(block.elem)
     ]
 
     for side, _, valve_rect_str, _ in BALLAST_VALVE_SPECS:

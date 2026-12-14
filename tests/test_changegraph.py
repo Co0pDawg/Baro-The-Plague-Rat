@@ -15,10 +15,16 @@ from tools import changegraph
 from tools import subfile
 from tools.changegraph import AttrChange, ChangeGraph, CircuitBoxSummary
 
-BUILT_SUB = REPO_ROOT / "The Plague Rat - H&H Updated" / "The Plague Rat - H&H Updated.sub"
+BUILT_SUB = build.OUTPUT_SUB_PATH
 
 EXPECTED_CHANGEGRAPH = ChangeGraph(
     root_attr_changes=(
+        AttrChange(
+            subject="Submarine",
+            attr="checkval",
+            old="1302372292",
+            new="1133137984",
+        ),
         AttrChange(
             subject="Submarine",
             attr="name",
@@ -306,13 +312,11 @@ EXPECTED_CHANGEGRAPH = ChangeGraph(
 
 
 class TestChangeGraph(unittest.TestCase):
-    """Assert the diff between git `161c3e0` and the built `.sub` equals Fixes A-E exactly."""
+    """Assert the diff between tracked `base/` and the built `.sub` equals Fixes A-E exactly."""
 
     def test_exact_changegraph(self) -> None:
         """Any extra, missing, or altered item/attribute/connection fails."""
-        base_xml = subfile.read_sub_bytes(
-            subfile.git_show_bytes(build.BASE_REV, build.BASE_SUB_REL, REPO_ROOT)
-        )
+        base_xml = subfile.read_sub(build.BASE_SUB_PATH)
         built_xml = subfile.read_sub(BUILT_SUB)
         actual = changegraph.compute_changegraph(base_xml, built_xml)
         self.assertEqual(actual, EXPECTED_CHANGEGRAPH)

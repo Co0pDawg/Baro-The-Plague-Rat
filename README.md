@@ -26,8 +26,12 @@ See [CHANGELOG.md](CHANGELOG.md) for the full list of scripted wiring and config
 
 ## Tools
 
-`tools/` holds the Python scripts that build, check, diff, and simulate the submarine file (a `.sub` is gzip-compressed XML). They need
-Python 3.12 and a local Barotrauma install; set `BAROTRAUMA_DIR` if yours isn't in the default place.
+`tools/` holds the Python scripts that build, check, diff, and simulate the submarine file (a `.sub` is gzip-compressed XML).
+The unmodified upstream submarine is tracked in `base/The Plague Rat 2.9.4.sub`, and `python -I tools/build.py` rebuilds
+`The Plague Rat - H&H Updated/The Plague Rat - H&H Updated.sub` from it.
+
+The tools require Python 3.12 and a local Barotrauma install. Set `BAROTRAUMA_DIR` to your game folder (for example,
+`<Steam library>/steamapps/common/Barotrauma`) or point `PREFABS_CACHE` at a prebuilt prefab JSON cache.
 
 ## Licence
 
