@@ -1074,12 +1074,15 @@ class Simulator:
         *,
         grid_load: float,
         outpost_live: bool = False,
+        outpost_supply_kw: float | None = None,
     ) -> FrameSample:
         """Advance the entire submarine circuit and power grid by one 60 fps frame.
 
         Args:
             grid_load: Total submarine electrical load in kW.
             outpost_live: Whether the docked outpost supplies power (voltage 1.0).
+            outpost_supply_kw: Most the outpost can supply; `None` means no limit. Above
+                it the voltage, and so the charge rate, drops in proportion.
 
         Returns:
             `FrameSample` capturing this frame's power and signal state.
@@ -1098,6 +1101,8 @@ class Simulator:
         reactor_out = self.reactor.resolve_power(grid_load)
         remaining_after_reactor = max(grid_load - reactor_out, 0.0)
         input_voltage = 1.0 if (self.dock.docked and outpost_live) else 0.0
+        if input_voltage > 0.0 and outpost_supply_kw is not None:
+            input_voltage = min(1.0, outpost_supply_kw / max(self.shore_battery.get_input_draw(), 1e-6))
 
         # Priority 3: backup batteries feeding through their relay ahead of shore battery.
         backup_out = 0.0
@@ -1161,11 +1166,16 @@ class Simulator:
         *,
         grid_load: float,
         outpost_live: bool = False,
+        outpost_supply_kw: float | None = None,
     ) -> list[FrameSample]:
         """Step the simulator for `seconds` at 60 fps and return all frame samples."""
         frames = int(round(seconds * FPS))
         return [
-            self.step(grid_load=grid_load, outpost_live=outpost_live)
+            self.step(
+                grid_load=grid_load,
+                outpost_live=outpost_live,
+                outpost_supply_kw=outpost_supply_kw,
+            )
             for _ in range(frames)
         ]
 
@@ -1199,6 +1209,88 @@ def run_scenario_dock_live(source: str | Netlist, seed: int | None, load_kw: flo
     sim.reactor.set_steady_state(load_kw)
     # Settle undocked so ramp memory resets to "0" and shore battery rate is 0 before docking.
     sim.run_seconds(2.0, grid_load=load_kw, outpost_live=False)
+    sim.dock.docked = True
+    return sim.run_seconds(60.0, grid_load=load_kw, outpost_live=True)
+
+
+def run_scenario_dock_weak(
+    source: str | Netlist,
+    seed: int | None,
+    load_kw: float = 1800.0,
+    outpost_supply_kw: float = 900.0,
+    seconds: float = 100.0,
+) -> tuple[list[FrameSample], list[FrameSample]]:
+    """Scenario (l): dock at an outpost that supplies less than the sub's load, then redock.
+
+    Returns:
+        Frames of the weak dock, and frames after undocking for 5 s and docking at a
+        fully powered outpost.
+    """
+    sim = Simulator(source, seed=seed)
+    assert isinstance(sim.reactor, ReactorNode)
+    assert isinstance(sim.dock, DockingPortNode)
+    assert isinstance(sim.hold_switch, ControllerNode)
+    assert isinstance(sim.stealth_relay, RelayNode)
+    assert isinstance(sim.backup_relay, RelayNode)
+    sim.dock.docked = False
+    sim.hold_switch.state = False
+    sim.stealth_relay.is_on = False
+    sim.backup_relay.is_on = False
+    sim.reactor.set_steady_state(load_kw)
+    sim.run_seconds(2.0, grid_load=load_kw, outpost_live=False)
+    sim.dock.docked = True
+    weak = sim.run_seconds(
+        seconds, grid_load=load_kw, outpost_live=True, outpost_supply_kw=outpost_supply_kw
+    )
+    sim.dock.docked = False
+    sim.run_seconds(5.0, grid_load=load_kw, outpost_live=False)
+    sim.dock.docked = True
+    return weak, sim.run_seconds(2.0, grid_load=load_kw, outpost_live=True)
+
+
+def run_scenario_dock_live_at_charge(
+    source: str | Netlist,
+    seed: int | None,
+    charge_pct: float,
+    *,
+    dead_outpost_first: bool = False,
+    round_start: bool = False,
+    load_kw: float = 1800.0,
+) -> list[FrameSample]:
+    """Scenario (m): dock at a live outpost with the shore battery at `charge_pct`.
+
+    Args:
+        source: Submarine XML text or a cached `Netlist`.
+        seed: Update-order seed, or `None` for file order.
+        charge_pct: Shore battery charge before docking.
+        dead_outpost_first: Dock at an unpowered outpost for 60 s and undock first.
+        round_start: Start the round already docked instead of docking.
+        load_kw: Submarine load in kW.
+
+    Returns:
+        Frames from docking at the live outpost onwards.
+    """
+    sim = Simulator(source, seed=seed)
+    assert isinstance(sim.reactor, ReactorNode)
+    assert isinstance(sim.dock, DockingPortNode)
+    assert isinstance(sim.hold_switch, ControllerNode)
+    assert isinstance(sim.stealth_relay, RelayNode)
+    assert isinstance(sim.backup_relay, RelayNode)
+    assert isinstance(sim.shore_battery, PowerContainerNode)
+    sim.hold_switch.state = False
+    sim.stealth_relay.is_on = False
+    sim.backup_relay.is_on = False
+    sim.reactor.set_steady_state(load_kw)
+    sim.shore_battery.charge = sim.shore_battery.capacity * charge_pct / 100.0
+    sim.shore_battery.prev_charge = sim.shore_battery.charge
+    sim.dock.docked = round_start
+    if not round_start:
+        sim.run_seconds(2.0, grid_load=load_kw)
+    if dead_outpost_first:
+        sim.dock.docked = True
+        sim.run_seconds(60.0, grid_load=load_kw, outpost_live=False)
+        sim.dock.docked = False
+        sim.run_seconds(5.0, grid_load=load_kw)
     sim.dock.docked = True
     return sim.run_seconds(60.0, grid_load=load_kw, outpost_live=True)
 

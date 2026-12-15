@@ -28,7 +28,7 @@ Point = tuple[int, int]
 
 BASE_SUB_PATH = Path(__file__).resolve().parents[2] / "base" / "The Plague Rat 2.9.4.sub"
 GRID = 8
-MAX_STUB = 64  # longest total run off the author's lines for one wire, in sub units
+MAX_STUB = 96  # longest total run off the author's lines for one wire, in sub units
 MAIN_RUN_WIRES = 3  # a line shared by this many of the author's wires is a main run
 COST_MAIN, COST_LINE, COST_OFF = 2, 3, 16  # per sub unit
 COST_BEND = 64

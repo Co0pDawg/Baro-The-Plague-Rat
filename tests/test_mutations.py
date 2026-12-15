@@ -20,6 +20,8 @@ from tests.test_sim import (
     check_scenario_f,
     check_scenario_g,
     check_scenario_i,
+    check_scenario_l,
+    check_scenario_m,
     check_scenario_stealth_docked,
 )
 from tools import build
@@ -108,15 +110,82 @@ class TestMutations(unittest.TestCase):
         with self.assertRaises(AssertionError):
             check_scenario_c(mutated_net, seed=0)
 
-    def test_mutant_a_shore_threshold_zero(self) -> None:
-        """Lowering memory `T` from 20 to 0 breaks dead-outpost 20% handback (scenario c)."""
+    def _mutate_gate(
+        self, identifier: str, xy: tuple[int, int], tag: str, attr: str, value: str
+    ) -> sim.Netlist:
+        """Return the built sub's netlist with one attribute of a charge-gate part changed."""
         blocks = iter_item_blocks(self.built_xml)
-        mem_t = find_one(blocks, identifier="memorycomponent", xy=(256, 487), label="T")
-        mutated_t = set_attr_in_tag(mem_t.text, "MemoryComponent", "Value", "0")
-        mutated_xml = apply_replacements(self.built_xml, [(mem_t.start, mem_t.end, mutated_t)])
-        mutated_net = sim.extract_netlist(mutated_xml)
+        part = find_one(blocks, identifier=identifier, xy=xy, label=f"{identifier} {xy}")
+        mutated = set_attr_in_tag(part.text, tag, attr, value)
+        return sim.extract_netlist(
+            apply_replacements(self.built_xml, [(part.start, part.end, mutated)])
+        )
+
+    def test_mutant_a_shore_threshold_zero(self) -> None:
+        """Lowering the hand-back threshold `C` sends from 20 to 0 breaks scenario (c)."""
+        net = self._mutate_gate("signalcheckcomponent", (352, 471), "SignalCheckComponent", "Output", "0")
         with self.assertRaises(AssertionError):
-            check_scenario_c(mutated_net, seed=0)
+            check_scenario_c(net, seed=0)
+
+    def test_mutant_a_no_lockout(self) -> None:
+        """Without `L`'s lockout, 20 % and 95 % thresholds alone let a weak outpost cycle."""
+        net = self._mutate_gate("greatercomponent", (256, 487), "GreaterComponent", "Output", "1")
+        with self.assertRaisesRegex(AssertionError, "switched|never took"):
+            check_scenario_l(net, seed=None)
+
+    def test_mutant_a_start_threshold_low(self) -> None:
+        """Starting shore power on a nearly empty battery hands back at a live outpost."""
+        net = self._mutate_gate("signalcheckcomponent", (352, 471), "SignalCheckComponent", "FalseOutput", "20")
+        with self.assertRaises(AssertionError):
+            check_scenario_m(net, None, 25.0)
+
+    def test_mutant_a_lockout_without_handback(self) -> None:
+        """Forcing `W` on locks out a sub that arrives with an empty shore battery."""
+        net = self._mutate_gate("andcomponent", (336, 471), "AndComponent", "FalseOutput", "1")
+        with self.assertRaisesRegex(AssertionError, "never took the load"):
+            check_scenario_m(net, None, 15.0)
+
+    def test_mutant_a_first_frame_threshold(self) -> None:
+        """Round start docked at 15 % charge: `G`'s fallback threshold prevents a false lockout.
+
+        Uses an update order that can go wrong: the lockout parts and the battery before `G`.
+        """
+        def final_mode(net: sim.Netlist) -> str:
+            run = sim.Simulator(net, seed=None)
+            keys = ("andcomponent@304,487", "greatercomponent@256,487")
+            late = ("andcomponent@320,471", "multiplycomponent@352,487", "greatercomponent@272,487")
+            first = [
+                *(run.by_key[key] for key in keys),
+                run.dock,
+                run.by_key[late[0]],
+                run.shore_battery,
+                *(run.by_key[key] for key in late[1:]),
+            ]
+            run._update_order = first + [n for n in run._update_order if n not in first]
+            run.dock.docked = True
+            run.hold_switch.state = False
+            run.stealth_relay.is_on = False
+            run.reactor.set_steady_state(1800.0)
+            run.shore_battery.charge = run.shore_battery.prev_charge = 15.0
+            return run.run_seconds(40.0, grid_load=1800.0, outpost_live=True)[-1].shore_mode_a
+
+        self.assertEqual(final_mode(sim.extract_netlist(self.built_xml)), "1")
+        gate = ("greatercomponent", (272, 487), "GreaterComponent", "Value2", "")
+        self.assertEqual(final_mode(self._mutate_gate(*gate)), "0")
+
+    def test_mutant_a_reactor_start_window(self) -> None:
+        """With a broken reactor shore power is retried; a 600 s `Q` window would block that."""
+        attrs = ("orcomponent", (320, 487), "OrComponent", "TimeFrame")
+
+        def retry_gap_s(net: sim.Netlist) -> float:
+            frames = sim.run_scenario_dock_reactor_broken(net, seed=None, load_kw=1800.0)
+            modes = [f.shore_mode_a for f in frames]
+            drop = next(i for i in range(5, len(modes)) if modes[i - 1] == "1" and modes[i] == "0")
+            back = next((i for i in range(drop, len(modes)) if modes[i] == "1"), None)
+            return float("inf") if back is None else (back - drop) / sim.FPS
+
+        self.assertLess(retry_gap_s(sim.extract_netlist(self.built_xml)), 15.0)
+        self.assertEqual(retry_gap_s(self._mutate_gate(*attrs, "600")), float("inf"))
 
     def test_mutant_a_unflipped_xor_outputs(self) -> None:
         """Leaving XOR 240,454 unflipped breaks live-outpost handoff (scenario b)."""

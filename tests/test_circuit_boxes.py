@@ -171,7 +171,7 @@ class TestCircuitBoxes(unittest.TestCase):
         }
 
         moved_ids = sorted(cid for b in post_flat.boxes for cid in b.contained_comp_ids)
-        self.assertEqual(len(moved_ids), 92)
+        self.assertEqual(len(moved_ids), 99)
         for cid in moved_ids:
             a = pre_by_id[cid]
             b = post_by_id[cid]
@@ -203,7 +203,7 @@ class TestCircuitBoxes(unittest.TestCase):
 
         pre_max_id = max_entity_id(self.pre_xml)
         expected_summary = {
-            "Reactor control": ("16,-152,32,32", 21, 7, 5),
+            "Reactor control": ("16,-152,32,32", 28, 8, 5),
             "Backup power and stealth": ("-64,-168,32,32", 12, 4, 4),
             "Battery charge rate": ("416,-72,32,32", 13, 5, 2),
             "Battery monitor": ("592,-40,32,32", 32, 7, 3),

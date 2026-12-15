@@ -35,6 +35,10 @@ class WireRoutesTest(unittest.TestCase):
         """The committed sub has no stray wire; the step before it had many."""
         self.assertEqual(wire_routes.route_problems(self.after), [])
         self.assertGreater(len(wire_routes.route_problems(self.before)), 30)
+        author = set(map(tuple, self._routes(self.base).values()))
+        ours = [pts for pts in self._routes(self.after).values() if tuple(pts) not in author]
+        self.assertGreater(len(ours), 40)
+        self.assertLessEqual(max(map(wire_routes.off_channel_length, ours)), 32)
 
     def test_only_nodes_change(self) -> None:
         """Apart from wire nodes and the checksum, routing changes nothing."""

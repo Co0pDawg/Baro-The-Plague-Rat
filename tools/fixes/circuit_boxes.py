@@ -1,4 +1,4 @@
-"""Move 92 loose logic components into six circuit boxes without changing behaviour.
+"""Move 99 loose logic components into six circuit boxes without changing behaviour.
 
 All targets are matched strictly by content (`identifier` and `rect` origin),
 never by entity ID. Box XML structure matches Barotrauma's game-saved format
@@ -101,13 +101,20 @@ BOX_SPECS: tuple[BoxSpec, ...] = (
             ("addercomponent", (240, 487)),
             ("oscillator", (240, 503)),
             ("memorycomponent", (208, 487)),
-            ("memorycomponent", (256, 487)),
+            ("greatercomponent", (256, 487)),
             ("greatercomponent", (272, 487)),
             ("andcomponent", (288, 487)),
             ("memorycomponent", (256, 471)),
             ("multiplycomponent", (272, 471)),
             ("multiplycomponent", (288, 471)),
             ("subtractcomponent", (304, 471)),
+            ("andcomponent", (304, 487)),
+            ("orcomponent", (320, 487)),
+            ("andcomponent", (320, 471)),
+            ("orcomponent", (336, 487)),
+            ("andcomponent", (336, 471)),
+            ("multiplycomponent", (352, 487)),
+            ("signalcheckcomponent", (352, 471)),
         ),
         input_labels=(
             (("reactor1", (-309, -31), "load_value_out"), "Reactor load"),
@@ -117,6 +124,7 @@ BOX_SPECS: tuple[BoxSpec, ...] = (
             (("dockinghatch", (64, 481), "state_out"), "Docked"),
             (("switch", (-112, -57), "signal_out"), "Hold reactor"),
             (("shuttlebattery", (224, 568), "charge_%"), "Shore charge %"),
+            (("reactor1", (-309, -31), "power_value_out"), "Reactor power"),
         ),
         output_labels=(
             (("reactor1", (-309, -31), "set_turbineoutput"), "Turbine target"),
@@ -686,13 +694,13 @@ def _lookup_label(
 
 
 def fix(text: str) -> str:
-    """Fold the 92 named loose logic components into six circuit boxes.
+    """Fold the 99 named loose logic components into six circuit boxes.
 
     Args:
         text: Submarine XML text after Fixes A-F.
 
     Returns:
-        Updated XML text with all 92 components moved into six circuit boxes
+        Updated XML text with all 99 components moved into six circuit boxes
         and identical flattened signal connectivity.
 
     Raises:
@@ -728,7 +736,7 @@ def fix(text: str) -> str:
     if "bluewire" not in wire_templates:
         raise XmlEditError("No bluewire template found in submarine")
 
-    # Resolve all 92 parts strictly by content (identifier + xy).
+    # Resolve all 99 parts strictly by content (identifier + xy).
     item_to_box: dict[int, str] = {}
     resolved_parts: dict[str, list[ItemBlock]] = {}
     anchor_xy: dict[str, tuple[int, int]] = {}

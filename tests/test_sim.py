@@ -246,6 +246,12 @@ def check_scenario_j(built_net: sim.Netlist, seed: int | None) -> None:
     samples = sim.run_scenario_dock_reactor_broken(built_net, seed=seed, load_kw=1800.0)
     first_a1 = next((i for i, f in enumerate(samples) if f.shore_mode_a == "1"), None)
     assert first_a1 is not None, f"seed={seed} shore mode A never became '1' after docking"
+    switches = [
+        i for i in range(first_a1 + 5, len(samples))
+        if samples[i].shore_mode_a != samples[i - 1].shore_mode_a
+    ]
+    gaps = [b - a for a, b in zip(switches, switches[1:])]
+    assert min(gaps, default=sim.FPS) >= sim.FPS, f"seed={seed} shore mode flickered: {gaps}"
     window = int(round(0.5 * sim.FPS))
     check_end = min(first_a1 + window + 1, len(samples))
     first_off = next(
@@ -291,6 +297,53 @@ def check_scenario_k(built_net: sim.Netlist, seed: int | None) -> None:
         assert cmd is not None and abs(cmd - expected_turbine) < 1e-6, (
             f"seed={seed} frame={idx} commanded_turbine={cmd} != {expected_turbine} after undock"
         )
+
+
+def check_scenario_l(
+    built_net: sim.Netlist,
+    seed: int | None,
+    outpost_supply_kw: float = 900.0,
+    seconds: float = 100.0,
+) -> None:
+    """Assert scenario (l): a weak outpost causes one handback, cleared by undocking."""
+    load_kw = 1800.0
+    weak, redocked = sim.run_scenario_dock_weak(
+        built_net, seed=seed, load_kw=load_kw, outpost_supply_kw=outpost_supply_kw, seconds=seconds
+    )
+    start = sim.FPS  # skip the first second, while shore mode switches on
+    modes = [s.shore_mode_a for s in weak[start:]]
+    assert modes[0] == "1", f"seed={seed} shore mode never engaged"
+    assert modes[-1] == "0", f"seed={seed} reactor never took the load back"
+    switches = sum(a != b for a, b in zip(modes, modes[1:]))
+    assert switches == 1, f"seed={seed} shore mode switched {switches} times, expected 1"
+    low_s = sim.total_below(weak, 0.90)
+    assert low_s == 0.0, f"seed={seed} supply <90% for {low_s:.2f}s"
+    assert weak[-1].reactor_power >= load_kw - 1e-3, f"seed={seed} reactor not at full load"
+    assert redocked[-1].shore_mode_a == "1", f"seed={seed} undocking did not clear the lockout"
+
+
+def check_scenario_m(
+    built_net: sim.Netlist,
+    seed: int | None,
+    charge_pct: float,
+    *,
+    dead_outpost_first: bool = False,
+    round_start: bool = False,
+) -> None:
+    """Assert scenario (m): a live outpost takes the load once and keeps it, at any charge."""
+    samples = sim.run_scenario_dock_live_at_charge(
+        built_net,
+        seed,
+        charge_pct,
+        dead_outpost_first=dead_outpost_first,
+        round_start=round_start,
+    )
+    modes = [s.shore_mode_a for s in samples[5:]]
+    case = f"seed={seed} charge={charge_pct} dead_first={dead_outpost_first} start={round_start}"
+    assert modes[-1] == "1", f"{case}: shore power never took the load"
+    assert sum(a != b for a, b in zip(modes, modes[1:])) <= 1, f"{case}: shore mode switched back"
+    assert samples[-1].reactor_target_turbine == 0.0, f"{case}: reactor did not ramp down"
+    assert sim.total_below(samples, 0.90) == 0.0, f"{case}: supply fell below 90%"
 
 
 class TestSimulator(unittest.TestCase):
@@ -368,6 +421,32 @@ class TestSimulator(unittest.TestCase):
         """(k) Undocking after 60 s live dock clears shore mode <=1 s, turbine <=5 s, supply >=95%."""
         for seed in RUN_ORDERS:
             check_scenario_k(self.built_net, seed)
+
+    def test_scenario_l_weak_outpost_file_order_and_40_seeds(self) -> None:
+        """(l) An outpost below the sub's load causes one handback, not a cycle."""
+        for seed in RUN_ORDERS:
+            check_scenario_l(self.built_net, seed)
+
+    def test_scenario_l_weak_outpost_supply_range(self) -> None:
+        """(l) The single handback holds from a very weak to a nearly sufficient outpost."""
+        for supply_kw in (100.0, 300.0, 1500.0, 1790.0):
+            for seed in (None, 0, 1, 2):
+                with self.subTest(supply_kw=supply_kw, seed=seed):
+                    check_scenario_l(
+                        self.built_net, seed, outpost_supply_kw=supply_kw, seconds=130.0
+                    )
+
+    def test_scenario_m_live_outpost_at_low_charge(self) -> None:
+        """(m) A live outpost takes over whatever the shore battery's charge on arrival."""
+        for charge_pct in (0.0, 15.0, 20.0, 25.0, 60.0):
+            for round_start in (False, True):
+                for seed in (None, 0, 1, 2):
+                    check_scenario_m(self.built_net, seed, charge_pct, round_start=round_start)
+
+    def test_scenario_m_live_outpost_after_dead_one(self) -> None:
+        """(m) A dead outpost's handback does not block the next, live outpost."""
+        for seed in RUN_ORDERS:
+            check_scenario_m(self.built_net, seed, 100.0, dead_outpost_first=True)
 
 
 if __name__ == "__main__":
