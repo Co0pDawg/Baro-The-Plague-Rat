@@ -1,0 +1,18 @@
+1.0.0: First release. The Plague Rat 2.9.4 by Doge the biologist, updated for Barotrauma 1.15.38.1. No DLC, Lua or other mods needed.
+
+Power:
+- Docking no longer browns out the sub: the reactor hands its load to the outpost gradually.
+- At an outpost with too little power, the reactor takes the load back once and keeps it until you undock.
+- Backup batteries switch on by themselves when the reactor stops or breaks. The BAT button is gone; its light and display stay.
+- The three gun supercapacitors now recharge, and two relays can carry their full load.
+
+Ballast:
+- Added a pipe valve in each ballast tank, with a pipe weak point on the crew deck that can leak and be repaired.
+
+Wiring:
+- 99 loose logic parts now sit in six labelled, unlocked circuit boxes.
+- Added and moved wires follow the original author's wiring channels.
+
+Tidy-ups:
+- Corpses no longer hold the automatic doors open.
+- Removed a vent's stray link to a periscope and an unwired logic part.

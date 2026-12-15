@@ -1,0 +1,59 @@
+[b]This is not my original work.[/b] It is a modified version of [url=https://steamcommunity.com/sharedfiles/filedetails/?id=2599040776]The Plague Rat[/url] by [url=https://steamcommunity.com/profiles/76561198216900915]Doge the biologist[/url]. All original art and design are theirs; removed on request.
+
+[h1]The Plague Rat - H&H Updated[/h1]
+The Plague Rat 2.9.4, updated for Barotrauma 1.15.38.1, with fixes to its power wiring and logic. The layout, art and weapons are the original's.
+
+A tier 2 scout submarine for 3 to 5 crew, priced at 12,000 marks. Railgun, two coilguns, a chaingun, a discharge coil and a depth charge tube.
+
+[h2]Required[/h2]
+Nothing. No DLC, no other mods and no Lua. "H&H Updated" only means it is kept up to date with the current game.
+
+[h2]Power[/h2]
+[list]
+[*][b]Smooth shore power handoff.[/b] When you dock with the hold-reactor switch off, the reactor now hands its load to the outpost only as fast as the outpost takes it. Before, it cut out at once and the sub browned out for about 45 seconds. Shore power takes over once the shore battery is nearly full.
+[*][b]Weak or dead outposts.[/b] If the shore battery falls to 20%, the reactor takes the load back and keeps it until you undock, so the sub doesn't switch back and forth. If the reactor is off or broken, shore power takes over again when the battery has recharged.
+[*][b]Backup batteries switch on by themselves[/b] when the reactor makes no power or is broken, and stay off while shore power is supplying, except in stealth.
+[*][b]BAT button removed.[/b] The new logic would override it in every state. The BAT light and the BAT ON/OFF display stay as indicators.
+[*][b]Gun power.[/b] The three gun supercapacitors now recharge (they shipped set to 0), and two relays are sized to their loads: 3000 kW for the supercapacitors, 2600 kW for the machines.
+[/list]
+
+[h2]Ballast[/h2]
+[list]
+[*]A pipe valve in each ballast tank, linked to its ballast pump the way vanilla subs do it. Closing a valve stops its pump.
+[*]Each valve has a pipe weak point on the crew deck that can leak and be repaired.
+[/list]
+
+[h2]Wiring[/h2]
+[list]
+[*][b]Six labelled circuit boxes.[/b] 99 loose logic parts now sit in unlocked boxes: Reactor control and Backup power and stealth in engineering, Battery charge rate and Battery monitor mid-ship, Periscope cameras on the bridge, and Docking hatch by the top hatch. Every part keeps its settings and the wiring works as before. Power relays, door logic and the stealth latch stay loose.
+[*][b]Clean wire runs.[/b] Every wire that was added or moved follows the original author's wiring channels, in straight horizontal and vertical lines.
+[/list]
+
+[h2]Tidy-ups[/h2]
+[list]
+[*]Automatic doors ignore corpses, so a body no longer holds a door open.
+[*]Removed a vent's stray link to a periscope and an unused, unwired logic part.
+[/list]
+
+[h2]Compatibility[/h2]
+[list]
+[*]It appears in game as The Plague Rat - H&H Updated. Don't enable it together with the original Workshop item.
+[*]Every change is made by a script from the unmodified 2.9.4 sub, so everything not listed here is as the author left it.
+[/list]
+
+[h2]Multiplayer and known limits[/h2]
+[list]
+[*]Made for single player. Multiplayer is not tested; everyone in the session needs the same mods.
+[*]Checked with a wiring simulator, but not yet played through in game.
+[*]An EMP that drains the shore battery while you are docked also hands the load back to the reactor. Undock and dock again to return to shore power.
+[*]Made for Barotrauma 1.15.38.1.
+[/list]
+
+[h2]Credits and source[/h2]
+[list]
+[*][b][url=https://steamcommunity.com/profiles/76561198216900915]Doge the biologist[/url]:[/b] The Plague Rat, its layout, wiring and design. Their own later version is [url=https://steamcommunity.com/sharedfiles/filedetails/?id=2638314941]Super Plague Rat[/url].
+[*][b]FakeFish and Undertow Games:[/b] Barotrauma and every item, texture and sprite in the submarine.
+[/list]
+Source: [url=https://github.com/Co0pDawg/Baro-The-Plague-Rat]github.com/Co0pDawg/Baro-The-Plague-Rat[/url] (the MIT licence covers the scripts, not the submarine or the game's art). This is a free, unofficial fan modification, not made or endorsed by the developers.
+
+Maintained for my own play, balanced to stay close to vanilla. Report bugs in the comments with your game version and mod list.
