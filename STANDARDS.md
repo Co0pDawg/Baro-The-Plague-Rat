@@ -137,3 +137,11 @@ Team rules for the generated content package (`OutpostDuffelBagFix/`), from the 
 - [ ] Every non-variant `SpawnWithId` item without `SpawnWithIdOnce` is overridden, or listed in `build.EXCLUDED` with a reason.
 - [ ] DLC items load only through the conditional `FileGroup`, with `%ModDir%` pointed at the DLC package.
 - [ ] If an external XML audit tool is available (none ships in this repo), it reports 0 broken paths and no never-seen attributes, or each one is justified.
+
+## Submarine wiring
+
+- Run every added or moved wire along the original author's wiring channels, with only horizontal and vertical segments and short stubs to parts. Leave the author's own routes alone.
+- Keep `wire_routes` last in `ALL_FIXES`, so it routes whatever the earlier fixes add or move.
+
+#### Review checklist
+- [ ] `tests/test_wire_routes.py` passes, and a before/after picture of the whole sub shows no wire cutting across it.

@@ -10,6 +10,7 @@ from tools.fixes import (
     pipe_valves,
     shore_power,
     tidy,
+    wire_routes,
 )
 
 ALL_FIXES = (
@@ -20,6 +21,7 @@ ALL_FIXES = (
     ("pipe_valves", pipe_valves.fix),
     ("bat_indicator", bat_indicator.fix),
     ("circuit_boxes", circuit_boxes.fix),
+    ("wire_routes", wire_routes.fix),
 )
 
 __all__ = [
@@ -31,4 +33,5 @@ __all__ = [
     "pipe_valves",
     "shore_power",
     "tidy",
+    "wire_routes",
 ]

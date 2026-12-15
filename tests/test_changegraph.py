@@ -23,7 +23,7 @@ EXPECTED_CHANGEGRAPH = ChangeGraph(
             subject="Submarine",
             attr="checkval",
             old="1302372292",
-            new="1133137984",
+            new="438294530",
         ),
         AttrChange(
             subject="Submarine",

@@ -23,6 +23,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the full list of scripted wiring and config
 - **Tidy-ups:** Configures the nine door motion detectors to ignore dead bodies, removes an extraneous periscope link from the mid-deck vent, and removes an unwired signal check component.
 - **Ballast pipe valves and weak points:** Adds a pipe valve inside each ballast tank and a linked water pipe weak point above it (command room right, engineering left), linked both ways to each ballast pump while leaving the bilge pump untouched.
 - **Circuit boxes:** Packs 92 loose logic parts into six unlocked circuit boxes with no change to submarine behaviour: **Reactor control** (`16,-152`, 21 parts) and **Backup power and stealth** (`-64,-168`, 12 parts) in engineering, **Battery charge rate** (`416,-72`, 13 parts) and **Battery monitor** (`592,-40`, 32 parts) mid-ship, **Periscope cameras** (`832,216`, 9 parts) on the bridge, and **Docking hatch** (`208,424`, 5 parts) by the top docking airlock. Power relays, door logic, and the stealth latch stay loose.
+- **Clean wire runs:** Every wire that was added or moved runs along the original author's wiring channels, with only horizontal and vertical segments. Connections are unchanged.
 
 ## Tools
 
